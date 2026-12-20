@@ -150,7 +150,8 @@ def language_for(path):
     # Select the multilingual model without forcing either language.
     try:
         root = Path(__file__).resolve().parents[1]
-        pool = json.loads((root / "Party" / "SetPicks.json").read_text())
+        picks = root / "Party" / "SetPicks.json"
+        pool = json.loads(picks.read_text()) if picks.is_file() else []
         note = root / ".build" / "record-pool.json"
         match = json.loads(note.read_text()).get(str(path), {}) if note.exists() else {}
         if "Hindi + Punjabi" in (match.get("genres") or []):
