@@ -72,6 +72,17 @@ Turn on **AI Assist**, then press **S** or click **Prepare Set**. Begin with **5
 
 The duration choices are 5, 15, 30, 45, 60, 90 and 120 minutes. Give Relay more music than the target length. Loops, duplicate exclusions and compatible phrase choices affect the result. Disable **Video**, **Fresh**, **Saved** or a restrictive genre filter if the pool is too small. Right-click an imported song to update its genre tags.
 
+### Check Pitch Play in a saved set
+
+Choose **Performance → Show Saved Performances** and find the set’s `set.json`. Replace `SET-ID` with its folder name. Run either command from the project root.
+
+```sh
+python3 -B Tools/check_pitch_play.py "Performances/SET-ID/set.json"
+python3 -B Tools/check_pitch_play.py --cue C4 "Performances/SET-ID/set.json"
+```
+
+The checker reads only JSON. It checks tap timing and reports note range, overlaps and possible pad layouts for each Pitch Play row. Use `--cue` for deck A’s sounding pitch at zero pad shift after tuning. Without it, the suggested cue is hypothetical. Older sets with pad labels missing octaves or using intervals cannot be checked. All eight labels must be notes such as `C4` or `F#3`. Audition the mix to judge the sound.
+
 ## Project a song
 
 The built-in scenes work without movie files. Press **Visuals** for the stage. For synchronized footage, run the local video setup once.
