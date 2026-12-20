@@ -1,0 +1,119 @@
+# Relay DJ
+
+A native two-deck DJ app for Mac. Play from the keyboard or pair an iPad as the controller. Choose the next song yourself, audition the suggested moves, or prepare a timed set and let Relay run the board. Send footage and a separate music-reactive light show to the audience.
+
+**Bring your own recordings.** This repository contains the code for the Mac, Relay Pad, guest requests, source separation, beat and lyric analysis, video alignment and projection. It ships without songs, videos, timed lyrics, prepared sets, trained model files or anyone’s personal music library. Four short practice tracks are synthesized on the Mac. No controller, ChatGPT login or API key is needed.
+
+[First mix](#play-your-first-mix) · [Local analysis](#prepare-your-music) · [Projector](#project-a-song) · [iPad](#connect-an-ipad) · [Requests](Requests/README.md) · [Troubleshooting](#troubleshooting)
+
+## Build the Mac app
+
+The reference setup is an Apple Silicon Mac on macOS 26 with Swift 6, Node 24 and npm. Use a writable local folder outside cloud sync. The optional analysis stack targets native arm64 Python 3.12. Earlier systems and Intel Macs are unverified. The optional iPad app requires full Xcode.
+
+1. Install Apple’s [Command Line Tools](https://developer.apple.com/xcode/resources/) if needed. Run `xcode-select --install` and wait for installation to finish.
+2. Install Node and the optional media tools. If you use [Homebrew](https://docs.brew.sh/Installation), run the first line below. Otherwise install Node with npm, Python 3.12, FFmpeg with FFprobe and CMake separately. The Mac checks `/opt/homebrew/bin` and `/usr/local/bin` for media tools.
+3. Clone and build. Run the commands in this guide from the project root.
+
+```sh
+brew install node python@3.12 ffmpeg cmake
+git clone https://github.com/ArnayG/Relay-DJ.git
+cd Relay-DJ
+bash build.sh
+open ./Relay.app
+```
+
+The first build installs the pinned Three.js and esbuild packages in `Projector/node_modules`, compiles the Swift app and signs it locally. This is a development build. Keep **Relay.app** beside `Tools`, `Party` and `.build`. The app resolves analysis tools, saved cues and projection data relative to that folder. You can add a Dock shortcut without moving the bundle.
+
+## Play your first mix
+
+1. Start with the volume low. Pick the main output in macOS. For private cueing, connect a second audio output and select it using **OUT** or **CUE OUT**. Test **PFL** and **CUE ↔ MAIN** before connecting the room speakers. The set preview can also use the main output.
+2. Open **All Tracks** and try **Solar Drift** on A and **After Hours** on B. Both practice tracks run at 124 BPM. For a real set, press **+ Import** and choose several unprotected local files. MP3, M4A, WAV, AIFF and FLAC are good starting points if macOS can decode them. Use unique filenames such as `Artist - Song (Mix).flac`. Keep them in place. Subscription-only streams cannot be split or mixed here.
+3. Press **M** to switch between manual and assisted operation. In manual mode start A with **A**, start B with **B**, then use the channel faders, EQ, filter and crossfader. Double-click a mixer control to reset it.
+4. With **AI Assist** on, play A and load the incoming track on B. Choose a row in **Suggested Next** or load your own track. Press **X** to cycle move banks. Pick a move in the strip or use its number key. More complex moves need prepared stems and compatible cues.
+5. Use **P** to cue or **R** to rehearse. Check the output before listening. **Return** calls Mix Now at a suitable musical boundary. **Shift + Return** arms or cancels Mix Later. For automatic song choice, switch on **Full Auto** and choose **Fast**, **Medium** or **Near End**. You can stop automatic selection after a handoff begins.
+
+| Key | Action |
+| --- | --- |
+| A / B · Space | Start or pause the named deck or active deck |
+| / · Tab | Search or expand the crate |
+| M · X | Toggle Assist or switch move bank |
+| P · R | Cue or rehearse |
+| Return · Shift + Return | Mix Now or toggle Mix Later |
+| L · E · F | Loop, effect or filter on the active deck |
+| N · C · H | Open Pitch Play, capture a sample or audition it |
+| 1–8 | Play the active pads in Pitch Play or manual sampler mode |
+| S | Toggle set preparation |
+| J · T · V | Next visual scene, lettering style or lyric visibility |
+
+Click the board after typing in a search field to return the keyboard to the decks. **Esc** stops queued actions and hides presentation windows. Use the deck transports to stop music.
+
+## Prepare your music
+
+Basic mixing works after the Mac build. For stem buttons, advanced beat and drop detection, speech recognition and word timing, close Relay or stop playback and install the local workers. The checks use Python 3.12 for processing, CMake for whisper.cpp and FFmpeg for media. The first install downloads large packages and model files. The full bundle of selected model weights alone is roughly 3 GB. Separated audio and footage can require much more space.
+
+Read [model sources, rights and component choices](Tools/analysis-setup.md) first. The multilingual alignment weights have noncommercial terms. Check the terms for your use, including any performance. The following starts with English timing and omits that optional multilingual component.
+
+```sh
+bash Tools/analysis-setup.sh --dry-run
+bash Tools/analysis-setup.sh --install stems speech beats sections timing
+bash Tools/analysis-setup.sh --check stems speech beats sections timing
+```
+
+For multilingual alignment where permitted, add `bash Tools/analysis-setup.sh --install multilingual`. For a smaller installation, `bash Tools/analysis-setup.sh --install stems speech` supplies separation and transcription. The [video-only setup](Tools/films/README.md) can run independently.
+
+1. Relaunch Relay from this checkout and import your tracks. Open **Performance → Prepare Library** between sets. New arrivals can also use **Prepare New Tracks When Idle**. Leave the files in place while the tools work. You can stop preparation and run it again to reuse finished stages.
+2. Verify BPM, downbeat and drop with headphones. Correct bad grids using **Grid**. Check the **Vocals**, **Drums**, **Bass** and backing controls on a prepared song. A vocal mashup needs both tracks prepared. Recognition can be unreliable with speech, unusual tunings and sparse intros.
+3. Add your own timed lyrics as a matching `.lrc` beside the recording. For example, put `Artist - Song.lrc` next to `Artist - Song.flac`. Reopen the library and check the waveform. Adjust timing under **Lyrics**. [Romanization](Tools/Roman-lyrics.md) makes supported scripts readable in Latin characters. Automatic words are estimates. The default projector omits uncertain speech.
+4. If you want a single-file check, run `.build/stems/bin/python -B Tools/prepare_library.py "/absolute/path/to/recording.flac"` after installing the full workers. The [transcription guide](Tools/transcribe.md) explains the caches.
+
+### Build a timed performance
+
+Turn on **AI Assist**, then press **S** or click **Prepare Set**. Begin with **5m**. Select one or more **Genres**, optional **Must Play** tracks and a pace. **Adaptive** aims for about one to two minutes per song. Use **Quick** or **Extended** to change that. Choose **Build Set** and let preparation finish. Check transitions using **Listen** before **Play Set**. You can change a move or use **Save As** to keep a copy.
+
+The duration choices are 5, 15, 30, 45, 60, 90 and 120 minutes. Give Relay more music than the target length. Loops, duplicate exclusions and compatible phrase choices affect the result. Disable **Video**, **Fresh**, **Saved** or a restrictive genre filter if the pool is too small. Right-click an imported song to update its genre tags.
+
+## Project a song
+
+The built-in scenes work without movie files. Press **Visuals** for the stage. For synchronized footage, run the local video setup once.
+
+```sh
+bash Tools/films/setup.sh
+```
+
+Pause both decks and stop preparation. Right-click a local track and select **Attach music video…**. Choose an unprotected video with the matching soundtrack. Relay checks the audio, creates a private projector copy and measures shot timing, focus and color. A concert performance, radio edit or remix can fail the match. The decks supply the sound.
+
+Open **Visuals → Outputs** and choose **Music videos + LED breaks**, **Music videos throughout** or **LED lyrics + lights**. **Film focus → Dream** softens the image while following the subject. **Arrange film + LED wall** places the film and lighting side by side on the Mac or on separate displays. Choose **Wall look → Glass wall** for colors derived from the current frame. **Keep main video clean with LED wall** moves lettering and light breaks to the second window.
+
+Use **Video previews → New preview…** between sets to check a section, including a two-screen view. Starting playback cancels an export. The [film guide](Tools/films/README.md) covers preparation, checks and rebuilding the private gallery. Your edition, analysis results and footage determine the result. The public checkout starts without privately authored cues.
+
+## Connect an iPad
+
+The Mac runs the decks and plays all audio. The iPad is optional. Use a trusted local network and a data cable for USB control.
+
+1. Install Xcode. Run `open iPadController/RelayPad.xcodeproj`. Under **RelayPad → Signing & Capabilities**, choose your own team and a unique bundle identifier. Keep those changes local.
+2. Unlock your iPad, plug it into the Mac and trust the Mac when prompted. In Xcode choose the **RelayPad** scheme, then select the iPad as the [run destination](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices). Press **⌘R**. Enable [Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) if requested.
+3. Open Relay on the Mac and press **⌘I**. Open Relay Pad on the iPad and allow local network access. Select the Mac and approve only your own pairing. Keep Wi-Fi enabled. **USB** confirms the cable connection. A charging indicator alone does not confirm the route.
+4. Test a filter and a cue. Check **Suggested Next**, then **VJ → Output** for visual controls. See [Relay Pad](iPadController/README.md) for signing, trust prompts, gesture controls and update steps.
+
+## Invite requests
+
+On the Mac press **⌘R** to open **Song Requests**. Pick the local Wi-Fi address and start the room. Guests can scan the QR code on the same network. The DJ approves, searches or adds requests. The guest page uses local HTTP. Anyone on that network with the current link can submit a title, so use a trusted network and stop the room when done. See the [request guide](Requests/README.md).
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| App builds but shows only practice tracks | Use **+ Import**. Check that the original file still exists and plays locally. |
+| Library looks empty | Switch to **All Tracks**, clear filters and remove search text. |
+| Split, beat or transcript worker missing | Run the matching `--check` command above. Confirm a native arm64 Python 3.12, FFmpeg and CMake are on PATH. |
+| Audio cuts out under load | Stop preparation, pause exports, test without projection and open **Performance → Audio Check**. Test the actual PA before a live set. |
+| Film action unavailable | Pause both decks, stop previews and check [video prerequisites](Tools/films/README.md). |
+| iPad undiscoverable | Check **⌘I**, local network access, matching builds and Wi-Fi client isolation. Use a trusted private hotspot if needed. |
+| Rebuilding after an update | Quit the Mac app between sets, preserve your local signing changes, run `git pull --ff-only` and `bash build.sh`, then reopen. Rebuild Relay Pad in Xcode when its source changes. |
+
+## Data and source
+
+- **Local files** stay at their original paths. `.build` holds analysis, lighting, movie copies and private metadata. `Previews` holds exports and reports. Preserve both before moving or rebuilding an installation. Avoid `git clean -x` here. It can erase prepared media.
+- **Networking** is needed for dependency installation. The optional [metadata lyric lookup](Tools/fetch_synced.md) sends track metadata only when explicitly run. Pairing and requests use local networking. Normal playback and attached-video processing use local files.
+- **Source layout**. [Native](Native) contains the mixer and Mac UI. [Projector](Projector) contains shaders and Three.js scenes. [Tools](Tools) contains the analysis and media workers. [Requests](Requests) and [Relay Pad](iPadController) provide the companion interfaces.
+- **Before sharing changes**, review `git diff --cached --stat`, run `python3 -B Tools/check_source.py --staged` and inspect the diff. Keep recordings, video, lyrics, private catalogs, model weights, signing settings and generated files outside commits. [Third-party notices](NOTICE.md) are included.

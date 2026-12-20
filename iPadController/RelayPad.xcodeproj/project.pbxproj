@@ -1,0 +1,91 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  BBBBBBBBBBBBBBBBBBBBBB10 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared.swift; sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB20 = {isa = PBXBuildFile; fileRef = BBBBBBBBBBBBBBBBBBBBBB10; };
+  BBBBBBBBBBBBBBBBBBBBBB11 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Face.swift; sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB21 = {isa = PBXBuildFile; fileRef = BBBBBBBBBBBBBBBBBBBBBB11; };
+  BBBBBBBBBBBBBBBBBBBBBB12 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panel.swift; sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB22 = {isa = PBXBuildFile; fileRef = BBBBBBBBBBBBBBBBBBBBBB12; };
+  BBBBBBBBBBBBBBBBBBBBBB13 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Touch.swift; sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB23 = {isa = PBXBuildFile; fileRef = BBBBBBBBBBBBBBBBBBBBBB13; };
+  BBBBBBBBBBBBBBBBBBBBBB14 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadLink.swift; sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB24 = {isa = PBXBuildFile; fileRef = BBBBBBBBBBBBBBBBBBBBBB14; };
+  BBBBBBBBBBBBBBBBBBBBBB15 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayPad.swift; sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB17 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadWire.swift; sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB25 = {isa = PBXBuildFile; fileRef = BBBBBBBBBBBBBBBBBBBBBB15; };
+  BBBBBBBBBBBBBBBBBBBBBB27 = {isa = PBXBuildFile; fileRef = BBBBBBBBBBBBBBBBBBBBBB17; };
+  BBBBBBBBBBBBBBBBBBBBBB16 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB26 = {isa = PBXBuildFile; fileRef = BBBBBBBBBBBBBBBBBBBBBB16; };
+  BBBBBBBBBBBBBBBBBBBBBB30 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB31 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RelayPad.app; sourceTree = BUILT_PRODUCTS_DIR; };
+  BBBBBBBBBBBBBBBBBBBBBB32 = {isa = PBXGroup; children = (BBBBBBBBBBBBBBBBBBBBBB10, BBBBBBBBBBBBBBBBBBBBBB11, BBBBBBBBBBBBBBBBBBBBBB12, BBBBBBBBBBBBBBBBBBBBBB13, BBBBBBBBBBBBBBBBBBBBBB14, BBBBBBBBBBBBBBBBBBBBBB15, BBBBBBBBBBBBBBBBBBBBBB17, BBBBBBBBBBBBBBBBBBBBBB16, BBBBBBBBBBBBBBBBBBBBBB30, BBBBBBBBBBBBBBBBBBBBBB33, ); sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB33 = {isa = PBXGroup; children = (BBBBBBBBBBBBBBBBBBBBBB31, ); name = Products; sourceTree = "<group>"; };
+  BBBBBBBBBBBBBBBBBBBBBB34 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (BBBBBBBBBBBBBBBBBBBBBB20, BBBBBBBBBBBBBBBBBBBBBB21, BBBBBBBBBBBBBBBBBBBBBB22, BBBBBBBBBBBBBBBBBBBBBB23, BBBBBBBBBBBBBBBBBBBBBB24, BBBBBBBBBBBBBBBBBBBBBB25, BBBBBBBBBBBBBBBBBBBBBB27, ); runOnlyForDeploymentPostprocessing = 0; };
+  BBBBBBBBBBBBBBBBBBBBBB35 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+  BBBBBBBBBBBBBBBBBBBBBB36 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (BBBBBBBBBBBBBBBBBBBBBB26, ); runOnlyForDeploymentPostprocessing = 0; };
+  BBBBBBBBBBBBBBBBBBBBBB37 = {isa = PBXNativeTarget; buildConfigurationList = BBBBBBBBBBBBBBBBBBBBBB38; buildPhases = (BBBBBBBBBBBBBBBBBBBBBB34, BBBBBBBBBBBBBBBBBBBBBB35, BBBBBBBBBBBBBBBBBBBBBB36, ); buildRules = (); dependencies = (); name = RelayPad; productName = RelayPad; productReference = BBBBBBBBBBBBBBBBBBBBBB31; productType = "com.apple.product-type.application"; };
+  BBBBBBBBBBBBBBBBBBBBBB38 = {isa = XCConfigurationList; buildConfigurations = (BBBBBBBBBBBBBBBBBBBBBB40, BBBBBBBBBBBBBBBBBBBBBB41, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  BBBBBBBBBBBBBBBBBBBBBB39 = {isa = XCConfigurationList; buildConfigurations = (BBBBBBBBBBBBBBBBBBBBBB42, BBBBBBBBBBBBBBBBBBBBBB43, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  BBBBBBBBBBBBBBBBBBBBBB40 = {isa = XCBuildConfiguration; buildSettings = {
+     ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+     CODE_SIGN_STYLE = Automatic;
+     CURRENT_PROJECT_VERSION = 4;
+     GENERATE_INFOPLIST_FILE = NO;
+     INFOPLIST_FILE = Info.plist;
+     MARKETING_VERSION = 1.3;
+     PRODUCT_BUNDLE_IDENTIFIER = local.relay.booth.pad;
+     PRODUCT_NAME = "$(TARGET_NAME)";
+     SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+     SUPPORTS_MACCATALYST = NO;
+     TARGETED_DEVICE_FAMILY = 2;
+    }; name = Debug; };
+  BBBBBBBBBBBBBBBBBBBBBB42 = {isa = XCBuildConfiguration; buildSettings = {
+     CLANG_ENABLE_MODULES = YES;
+     ENABLE_USER_SCRIPT_SANDBOXING = YES;
+     IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+     SDKROOT = iphoneos;
+     SWIFT_VERSION = 5.0;
+     SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+    }; name = Debug; };
+  BBBBBBBBBBBBBBBBBBBBBB41 = {isa = XCBuildConfiguration; buildSettings = {
+     ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+     CODE_SIGN_STYLE = Automatic;
+     CURRENT_PROJECT_VERSION = 4;
+     GENERATE_INFOPLIST_FILE = NO;
+     INFOPLIST_FILE = Info.plist;
+     MARKETING_VERSION = 1.3;
+     PRODUCT_BUNDLE_IDENTIFIER = local.relay.booth.pad;
+     PRODUCT_NAME = "$(TARGET_NAME)";
+     SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+     SUPPORTS_MACCATALYST = NO;
+     TARGETED_DEVICE_FAMILY = 2;
+    }; name = Release; };
+  BBBBBBBBBBBBBBBBBBBBBB43 = {isa = XCBuildConfiguration; buildSettings = {
+     CLANG_ENABLE_MODULES = YES;
+     ENABLE_USER_SCRIPT_SANDBOXING = YES;
+     IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+     SDKROOT = iphoneos;
+     SWIFT_VERSION = 5.0;
+     SWIFT_OPTIMIZATION_LEVEL = "-O";
+    }; name = Release; };
+  BBBBBBBBBBBBBBBBBBBBBB44 = {
+    isa = PBXProject;
+    attributes = {BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; };
+    buildConfigurationList = BBBBBBBBBBBBBBBBBBBBBB39;
+    compatibilityVersion = "Xcode 14.0";
+    developmentRegion = en;
+    hasScannedForEncodings = 0;
+    knownRegions = (en, Base, );
+    mainGroup = BBBBBBBBBBBBBBBBBBBBBB32;
+    productRefGroup = BBBBBBBBBBBBBBBBBBBBBB33;
+    projectDirPath = "";
+    projectRoot = "";
+    targets = (BBBBBBBBBBBBBBBBBBBBBB37, );
+  };
+ };
+ rootObject = BBBBBBBBBBBBBBBBBBBBBB44;
+}
