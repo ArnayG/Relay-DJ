@@ -1593,6 +1593,29 @@ extension PlanningCheck {
         let options=PickList(results).choices
         page.refresh(options,playing:a.track,starred:[])
         let visible=page.rows
+        var echoes=0,anchored=0
+        let first=now+8*a.beat+0.78*a.speed,last=min(first+15*a.speed,a.length-0.05)
+        if first<=last {
+            for candidate in sides.dropFirst() {
+                let match=DeckMatch(a.track,speed:a.speed,shift:0,locked:true,to:candidate.track)
+                let b=candidate.side(speed:match.synced ? match.rate:1)
+                func find(_ cue:Double?)->WordEcho? {
+                    VocalPlan.choose(30,a,b,exits:first...last,preferred:first,limit:b.length,hints:b.hints,
+                                     manual:cue,wordsA:a.words,wordsB:b.words,offerEcho:true)?.echo
+                }
+                guard let answer=find(nil) else{continue}
+                echoes+=1
+                let release=answer.tail.exit
+                let pickup=answer.tail.pickup.map{String(format:"pickup %.3f",$0)} ?? "direct"
+                print("Throw",b.track.index+1,pickup,String(format:"A %.3f, B %.3f",release,answer.hit),
+                      answer.taps.count,"replies")
+                if !(first...last).contains(release) ||
+                    !answer.matches(exit:release,entry:answer.hit,beatA:a.beat,beatB:b.beat,
+                                    rateA:a.speed,rateB:b.speed,until:b.length) {errors+=1}
+                if let fixed=find(answer.hit),fixed.hit==answer.hit {anchored+=1}else{errors+=1}
+            }
+        }
+        print("Throws:",echoes,"live,",anchored,"held exact B cue")
         let lineup=visible.map{row in
             let title=row.technique
             return "\(row.track.index+1) "+title

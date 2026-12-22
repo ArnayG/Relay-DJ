@@ -4,9 +4,15 @@ import AVFoundation
 // Speech recognition is not a prerequisite for a sung hook or rap verse.
 struct VocalPlan {
     let exit:Double,hit:Double,score:Double
+    var echo:WordEcho?
+    func edit(_ a:SongSide,_ b:SongSide,kind:Int)->Edit? {
+        guard var e=Edit(prepared:a,next:b,style:kind,exit:exit,hit:hit) else{return nil}
+        e.wordEcho=echo
+        return e
+    }
     static func choose(_ style:Int,_ a:ScoredSide,_ b:ScoredSide,exits:ClosedRange<Double>,
                        preferred:Double,limit:Double,hints:EntryHints,manual:Double?=nil,
-                       wordsA:[Word]=[],wordsB:[Word]=[])->Self? {
+                       wordsA:[Word]=[],wordsB:[Word]=[],offerEcho:Bool=false)->Self? {
         guard stemMove(style),let sa=a.stem,sa.frames==a.frames,
               style==30 || b.stem?.frames==b.frames,
               a.known,b.known,let x=a.map,let y=b.map else{return nil}
@@ -41,6 +47,14 @@ struct VocalPlan {
                     exitPoints.append(.init(at:half,weight:-0.55,rise:0))
                 }
                 half+=unit
+            }
+        }
+        if offerEcho,style==30,!vocalA.words.isEmpty,b.stem != nil {
+            let goal=manual ?? hints.select(b,wordsB,lead:0,limit:top) ?? b.position
+            let near=exitPoints.map(\.at).filter{exits.contains($0)}.sorted{abs($0-preferred)<abs($1-preferred)}
+            if let echo=WordEcho.find(a,b,left:vocalA,right:vocalB,exits:Array(near.prefix(16)),
+                    preferred:goal,hints:hints,maxHit:top,nearExit:preferred,fixed:manual != nil) {
+                return Self(exit:echo.tail.exit,hit:echo.hit,score:3.6,echo:echo)
             }
         }
         var bestA:Double?,scoreA = -Double.infinity

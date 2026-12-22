@@ -11,6 +11,7 @@ struct SavedSet:Codable {
         let drumSource:DrumSource?
         let pitchPerformance:PitchPerformance?
         let singerTurn:Double?
+        let wordEcho:WordEcho?
         // Optional because existing manifests predate the new renderers.
         // Mark each handoff separately so Save As and single-row revisions
         // preserve the provenance of every untouched clip.
@@ -28,7 +29,7 @@ struct SavedSet:Codable {
             loopVocalMask=row.banks?.vocalMask
             at=row.at;cue=row.cue;grid=row.grid;length=row.length;bpm=row.track.bpm
             style=row.style;reason=row.reason;tempo=row.tempo;shift=row.shift;locked=row.locked
-            singerTurn=row.singerTurn
+            singerTurn=row.singerTurn;wordEcho=row.wordEcho
             routineID=row.routine?.id;bars=row.blendBars;span=row.span;frames=Int(row.clip?.frameLength ?? 0);bass=row.bassMatch
         }
     }
@@ -135,6 +136,17 @@ struct SavedSet:Codable {
                     throw BuildFailure("Invalid vocal switch • rebuild set")
                 }
                 row.singerTurn=turn
+            }
+            if let echo=entry.wordEcho {
+                guard !final,entry.style==30,entry.bars==2,entry.routineID==nil,entry.bpm>0 else{
+                    throw BuildFailure("Invalid word echo • rebuild set")
+                }
+                let next=entries[i+1]
+                guard next.bpm>0,echo.matches(exit:entry.cue+entry.span*entry.tempo,entry:next.cue,
+                        beatA:60/entry.bpm,beatB:60/next.bpm,rateA:entry.tempo,rateB:next.tempo,until:next.length) else{
+                    throw BuildFailure("Word echo no longer matches this pair • rebuild set")
+                }
+                row.wordEcho=echo
             }
             if !final {
                 row.legacyMix=(entry.mixVersion ?? 0)<1 &&

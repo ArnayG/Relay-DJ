@@ -6,7 +6,7 @@ A native two-deck DJ app for Mac. Play from the keyboard or pair an iPad as the 
 
 [First mix](#play-your-first-mix) · [Local analysis](#prepare-your-music) · [Projector](#project-a-song) · [iPad](#connect-an-ipad) · [Requests](Requests/README.md) · [Troubleshooting](#troubleshooting)
 
-**0.9.2 rehearsal preview.** This release adds waveform plans, Word Echo and two-point lyric sync. The silent checks below assess control logic. Audition your own tracks and verify physical outputs before relying on it in a set.
+**0.9.3 rehearsal preview.** This release adds waveform plans, Word Echo and two-point lyric sync. The silent checks below assess control logic. Audition your own tracks and verify physical outputs before relying on it in a set.
 
 ## Build the Mac app
 
@@ -57,6 +57,10 @@ Click the board after typing in a search field to return the keyboard to the dec
 
 **Try Word Echo.** Right-click a Suggested Next title and look for **Word echo** among the alternatives. It appears only with prepared stems, a clear final word and room for at least two replies on the next record. Pick it and press **ARM WORD ECHO**. Listen for the last word to repeat more quietly over the incoming drums. With projector lyrics enabled, a single caption follows those replies and yields to the new singer.
 
+**Use a song you loaded yourself.** Press **X** to reach the Remix bank, select **Vocal echo** and choose **Mix Now** or **Mix Later**. With both stems ready, Relay checks for a complete final word and open beats on the next record. If the singer finishes one beat early and that beat is clear, it plays a pickup before the change. The board counts the replies using the new deck's tempo. A manually placed B cue stays fixed. If no isolated word fits, the standard delay can still qualify.
+
+Prepared sets consider the same move, with five other transitions between Word Echo appearances. Saved shows retain the tap times so the lettering and board follow the recorded move when you reopen it.
+
 **Full Auto** can reuse a checked phrase from the current page, including an alternate technique on the same record, when the handoff suits Fast or Medium. It checks the whole overlap against the saved drop. When the timing doesn't fit, it searches for a fresh phrase. Near End always uses the late phrase search.
 
 ## Prepare your music
@@ -104,7 +108,15 @@ python3 -B Tools/check_pitch_play.py --self-test
 
 For **inspect-picks**, specify the current time on A in seconds and one to twelve candidate tracks. **Page** gives the suggested order. The last line includes the number of failed checks. For **inspect-pads**, specify the proposed four-bar edit start on A and desired entrance on B in seconds. The output shows the selected attack, page, pad sequence and note lengths in beats, or why a pair was skipped. These checks assume straight playback at native speed without manual offsets, live masks or play history.
 
-In **inspect-picks**, **Mix** reports source times for the outgoing release and receiving entrance on measured moves. **Desk** and **Edits** count checked placements including alternatives. **Auto** simulates enabling each pace at the specified time. *reuse* means that the current phrase fits, and *search* means the live planner would need to look for another phrase. These are timing checks. Listen to the transition before performing it.
+In **inspect-picks**, **Mix** reports source times for the outgoing release and receiving entrance on measured moves. **Desk** and **Edits** count checked placements including alternatives. **Auto** simulates enabling each pace at the specified time. *reuse* means that the current phrase fits, and *search* means the live planner would need to look for another phrase. **Throw** lists qualifying Vocal Echo timings for Mix Now. **Throws** counts them and rechecks each with the same B entry fixed by hand. These are timing checks. Listen to the transition before performing it.
+
+**Repeat a comparison.** From the project root, use the same prepared recordings and times for each build. The checker rotates the first two songs onto deck A, tests both against the remaining recordings and prints song numbers in the order supplied. Omit `--sources 2` to rotate every song. It runs one inspector at a time and stops if it detects live playback.
+
+```sh
+python3 -B Tools/check_handoffs.py --app "./Relay.app" --at 35,72,108 --sources 2 --details "/path/A.flac" "/path/B.m4a" "/path/C.mp3"
+```
+
+This needs a build numbered 41 or higher. The timing figure covers ranking alone. It excludes loading, sound preparation and audio output. A missing technique can be an intentional rejection.
 
 ### Check Pitch Play in a saved set
 

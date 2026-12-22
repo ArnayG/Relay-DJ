@@ -33,7 +33,9 @@ struct MixMark:Equatable {
         switch pattern {
         case .pads(let taps,let beat):
             for tap in taps {emit(start+tap.at*beat,tap.gate*beat,tap.pad)}
-        case .sample(let tail):emit(tail.attack,tail.length,0)
+        case .sample(let tail):
+            emit(tail.attack,tail.length,0)
+            if let t=tail.pickup {emit(t,tail.length,0)}
         case .answers(let e,let beat,let scale):
             for tap in e.taps {emit(e.hit+tap*beat,e.tail.length*scale,0)}
         case nil:break

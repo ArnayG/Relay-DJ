@@ -5,7 +5,11 @@ struct StageRouting {
         let i:Int,now:Double
         let vocal:Int?,vocalTime:Double
         var bridge=false,playing=true
+        #if !STAGE_CHECK
+        // Screen-only material. The standalone routing sweep has no
+        // dependency on lyric sheets or the edit planner.
         var reply:WordEcho.Reply?
+        #endif
 
         // Preview and rendered edits already have a single mapped source.
         static func mapped(_ i:Int,_ t:Double,bridge:Bool=false,suppress:Bool=false,playing:Bool=true)->Cue {
@@ -131,7 +135,8 @@ final class Stage:NSView {
         let sheetTime=cue.vocal.map{b.pendingLyricClock(b.decks[$0].track).raw(cue.vocalTime)} ?? cue.vocalTime
         let projected=cue.vocal.flatMap{b.projectorLines(b.decks[$0].track.index)}
         let reply=cue.reply.flatMap{answer in
-            answer.line(b.projectorLines(b.decks[1-cue.i].track.index),over:projected,at:cue.now,sheetTime:sheetTime)
+            let from=answer.onSource ? cue.i:1-cue.i
+            return answer.line(b.projectorLines(b.decks[from].track.index),over:projected,at:cue.now,sheetTime:sheetTime)
         }
         let wordsAt=reply==nil ? sheetTime:cue.now
         let bands=b.spectra[cue.i].at(cue.now)
@@ -611,6 +616,11 @@ final class Stage:NSView {
             return .mapped(1-to,e.start+z*e.a.beat,suppress:z>=4,playing:playing)
         }
         if let previewTime {
+            if let echo=previewPair?.wordEcho,let tap=echo.pickup(at:previewTime) {
+                var shot=StageRouting.Cue.mapped(0,previewTime)
+                shot.reply=tap
+                return shot
+            }
             if let e=previewPair,e.wordEcho != nil,let at=previewIncomingTime,at>=e.hit,
                previewTime>=e.start+e.overlap {return landing(e,1,at,true)}
             if let e=previewPair,let cue=pitch(e,(previewTime-e.start)*e.beats/e.overlap,1,true) {return cue}
@@ -635,6 +645,14 @@ final class Stage:NSView {
             let hit=edit.unit*edit.beats
             if t>0 && t<hit {
                 let z=t/edit.unit
+                if player.running,let echo=edit.wordEcho {
+                    let at=edit.start+z*edit.a.beat
+                    if let tap=echo.pickup(at:at) {
+                        var shot=StageRouting.Cue.mapped(1-plan.to,at)
+                        shot.reply=tap
+                        return shot
+                    }
+                }
                 if let cue=pitch(edit,z,plan.to,player.running) {return cue}
                 if edit.kind==29 && ((2..<4).contains(z) || (5..<6).contains(z)) {
                     return .mapped(plan.to,edit.incoming(at:t),bridge:true,playing:player.running)

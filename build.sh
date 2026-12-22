@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-version=0.9.2
-build=40
+version=0.9.3
+build=41
 jobs="${RELAY_BUILD_JOBS:-1}"
 case "$jobs" in
     [1-8]) ;;

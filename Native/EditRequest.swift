@@ -107,10 +107,10 @@ struct EditRequest {
             }
             if longOverlap(style) && !match.synced {message="Needs similar tempos • try Vocal Echo";return nil}
             guard first<=last,let plan=VocalPlan.choose(style,source,target,exits:first...last,preferred:first,
-                limit:target.length,hints:entries,manual:manual ? target.position:nil,wordsA:wordsA,wordsB:wordsB) else{
+                limit:target.length,hints:entries,manual:manual ? target.position:nil,wordsA:wordsA,wordsB:wordsB,offerEcho:true) else{
                 message="No matching vocal near the cue • try a later phrase";return nil
             }
-            return Edit(prepared:source,next:target,style:style,exit:plan.exit,hit:plan.hit)
+            return plan.edit(source,target,kind:style)
         }
         if liveExchange(style),match.synced,!manual {
             if let plan=PairPlan.choose(source,target,voiceA:wordsA,voiceB:wordsB,

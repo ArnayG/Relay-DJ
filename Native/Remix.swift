@@ -182,6 +182,10 @@ struct Edit {
     }
     func step(_ fraction:Double)->String{
         let x=fraction*(onDeck ? beats:duration/unit)
+        if kind==30,let wordEcho {
+            return wordEcho.step(elapsed:fraction*duration,landing:beats*unit,beatA:a.beat,beatB:b.beat,
+                                 rateA:a.speed,rateB:b.speed)
+        }
         if x>=beats{return "Release"}
         if holi {return x<4 ? "Finish the line":x<8.65 ? "Dhol answer":"Title pickup"}
         if tunak {
@@ -207,7 +211,7 @@ struct Edit {
         case 27:return x<4 ? "Catch the drums":x<6 ? "Trade eighths":"Triplet pickup"
         case 28:return x<4 ? "Separate A":"A vocal · B drums"
         case 29:return x<2 ? "Clear the voice":x<4 ? "Incoming hook":x<5 ? "Leave space":x<5.5 ? "Fourth down":x<6 ? "Back to pitch":"Release the hook"
-        case 30:return x<4 ? "Keep A’s lead":wordEcho != nil ? "Catch the last word":"Vocal delay"
+        case 30:return x<4 ? "Keep A’s lead":"Vocal delay"
         case 31:return x<beats/2 ? "B voice · A groove":"Trade the backing"
         case 32:return x<beats/2 ? "Bring in the new kit":x<beats/2+4 ? "Bass over the old hook":"Trade the voices"
         case 33:return x<beats/2-4 ? "Finish the line":x<beats/2 ? "Hook over the old groove":"Reveal the band"
@@ -258,6 +262,12 @@ struct Edit {
     // Two-way interpolation per channel. No file access, pitch engines or
     // allocations on the callback thread. Jobs run on a serial worker queue.
     func render()throws->AVAudioPCMBuffer {
+        if let echo=wordEcho {
+            guard kind==30,bars==2,echo.matches(exit:start+beats*a.beat,entry:hit,beatA:a.beat,beatB:b.beat,
+                                               rateA:a.speed,rateB:b.speed,until:b.length) else{
+                throw BuildFailure("Word echo no longer fits this cue")
+            }
+        }
         if holi {return try HoliBreak.render(self)}
         if tunak {return try TunakPivot.render(self)}
         if onDeck {return try renderExchange()}
@@ -621,15 +631,20 @@ struct Edit {
                 let first=answer.tail.attack*rate-vaFirst
                 let length=answer.tail.length
                 let ticks=Int((length*rate/stepA).rounded(.down))
-                for (index,beat) in answer.taps.enumerated() {
-                    let to=landing+Int((beat*b.beat*rate).rounded())
-                    guard to>=landing,ticks>1,to+ticks<count else{continue}
-                    let gain=WordEcho.gain(index)
+                func tap(_ index:Int,_ to:Int) {
+                    guard to>=0,ticks>1,to+ticks<count else{return}
+                    let gain=answer.level(index)
                     for j in 0..<ticks {
                         let p=Double(j)*stepA
                         let envelope=WordEcho.edge(p/rate,duration:length)
                         out[to+j]+=Float(at(voxA,first+p,vaCount)*gain*envelope)
                     }
+                }
+                // Source and receiver can have different tempos. The last
+                // pickup is one A beat early, then the delays follow B.
+                if answer.tail.pickup != nil {tap(-1,landing-Int(width.rounded()))}
+                for (index,beat) in answer.taps.enumerated() {
+                    tap(index,landing+Int((beat*b.beat*rate).rounded()))
                 }
             }
         }

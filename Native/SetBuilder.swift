@@ -21,9 +21,10 @@ struct SetRow {
     var bassMatch:BassMatch?,banks:LoopSignal?
     var routine:PairRoutine?
     var singerTurn:Double?
+    var wordEcho:WordEcho?
     var inspection:MixInspection?
     var legacyMix=false
-    var transitionTitle:String {routine?.title ?? (moveNames.indices.contains(style) ? moveNames[style]:"Fade out")}
+    var transitionTitle:String {wordEcho != nil ? "Word echo":routine?.title ?? (moveNames.indices.contains(style) ? moveNames[style]:"Fade out")}
     var sourceSpan:Double {span*tempo}
     var end:Double {at+span}
 }
@@ -127,7 +128,7 @@ struct SetBuilder {
             let reviewed=try audition(candidates,cancelled:cancelled)
             let choice=reviewed.plan,edit=choice.edit
             row.span=(edit.start+edit.beats*side.beat-cue)/speed
-            row.singerTurn=edit.singerTurn
+            row.singerTurn=edit.singerTurn;row.wordEcho=edit.wordEcho
             row.routine=edit.routine;row.style=edit.kind;row.blendBars=edit.bars;row.reason=choice.reason
             if match.synced {
                 row.reason+=String(format:" • %.1f BPM",b.track.bpm*nextSpeed)
@@ -240,12 +241,12 @@ private extension SetBuilder {
         let strong=landEnergy>0.64 && b.map.bass(at:hit)>0.52
         let outgoing=VocalPhrases(side,left),incoming=VocalPhrases(next,right)
         var candidates=[MixCandidate]()
-        func offer(_ kind:Int,_ score:Double,_ why:String,at exit:Double?=nil,into landing:Double?=nil,bars:Int?=nil,bass:BassMatch?=nil,routine:PairRoutine?=nil){
+        func offer(_ kind:Int,_ score:Double,_ why:String,at exit:Double?=nil,into landing:Double?=nil,bars:Int?=nil,bass:BassMatch?=nil,routine:PairRoutine?=nil,echo:WordEcho?=nil){
             let end=exit ?? handoff,start=landing ?? hit
             guard window.contains(end),start<=limit+0.0001,start>=0,
                   var e=Edit(prepared:side,next:next,style:kind,exit:end,hit:start,bars:bars),
                   e.start>=side.position+2.8*side.speed else{return}
-            e.bassMatch=bass;e.routine=routine
+            e.bassMatch=bass;e.routine=routine;e.wordEcho=echo
             if kind==16 && !e.isLoopExchange {return}
             e=e.phrased(outgoing,incoming,manual:landing != nil && kind != 3,
                         window:window,saved:marks.saved,limit:limit)
@@ -339,12 +340,17 @@ private extension SetBuilder {
             for kind in [28,29,30,31] {
                 if longOverlap(kind) && !harmonic {continue}
                 if kind==29 && !harmonic {continue}
-                guard let vocal=VocalPlan.choose(kind,side,next,exits:window,preferred:handoff,limit:limit,hints:marks,wordsA:left,wordsB:right) else{continue}
+                let throwWord=kind==30 && !history.suffix(5).contains(where:{$0.wordEcho != nil})
+                guard let vocal=VocalPlan.choose(kind,side,next,exits:window,preferred:handoff,limit:limit,hints:marks,
+                                               wordsA:left,wordsB:right,offerEcho:throwWord) else{continue}
                 let boost=clamp(vocal.score/4)*0.6
                 switch kind {
                 case 28:offer(28,4.96+boost,"Lead over new drums",at:vocal.exit,into:vocal.hit)
                 case 29:offer(29,4.46+boost,"Tease the hook",at:vocal.exit,into:vocal.hit)
-                case 30:offer(30,3.89+boost,"Throw the last lyric",at:vocal.exit,into:vocal.hit)
+                case 30:
+                    if let echo=vocal.echo {
+                        offer(30,5.03+boost,"Last word • \(echo.taps.count) replies",at:vocal.exit,into:vocal.hit,echo:echo)
+                    }else{offer(30,3.89+boost,"Vocal delay",at:vocal.exit,into:vocal.hit)}
                 default:offer(31,4.88+boost,"Next vocal first",at:vocal.exit,into:vocal.hit)
                 }
             }

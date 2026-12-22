@@ -156,6 +156,35 @@ enum PlanningCheck {
             try expect(WordEcho.edge(0.05,duration:tail.length)==1 && WordEcho.gain(0)>WordEcho.gain(1) &&
                        WordEcho.gain(1)>WordEcho.gain(2),"decaying replies")
             let throwTest=WordEcho(tail:tail,hit:20,taps:[0.5,1.5,2.5])
+            let serialized=try JSONEncoder().encode(throwTest)
+            let replayed=try JSONDecoder().decode(WordEcho.self,from:serialized)
+            func fitsSet(_ score:WordEcho,exit:Double=10,entry:Double=20,rateB:Double=1.1,until:Double=45)->Bool {
+                score.matches(exit:exit,entry:entry,beatA:0.5,beatB:0.5,rateA:1,rateB:rateB,until:until)
+            }
+            try expect(replayed==throwTest && fitsSet(replayed),"save echo timings")
+            try expect(!fitsSet(replayed,exit:10.1) && !fitsSet(replayed,entry:20.1),"reject stale set cues")
+            try expect(!fitsSet(replayed,rateB:2) && !fitsSet(replayed,until:21.5),"reject overlapping or truncated echoes")
+            for taps in [[],[0.5],[0.5,1.25],[0.5,1.5,2.5,3.5],[0.0,1.0],[1.0,1.5],[1.0,2.0,Double.nan]] {
+                try expect(!fitsSet(WordEcho(tail:tail,hit:20,taps:taps)),"reject malformed echo timing")
+            }
+            try expect(fitsSet(WordEcho(tail:tail,hit:20,taps:[1,2])),"allow two on-beat replies")
+            let spare=VocalPhrases(measured,[word("last",9.18,9.41,0),word("new",10.3,11,1)])
+            guard let call=WordEcho.Tail.read(spare,at:10),call.pickup==9.5 else{throw Failure(why:"pickup window")}
+            let early=WordEcho(tail:call,hit:20,taps:[0.5,1.5])
+            try expect(fitsSet(early) && early.level(-1)>early.level(0) && early.level(0)>early.level(1),"two-tempo delay decay")
+            try expect(early.pickup(at:9.55)?.onSource==true && early.pickup(at:9.8)==nil,"pickup ends before kick")
+            try expect(early.reply(at:20.25,beat:0.5,rateA:1,rateB:1)?.onSource==false,"delay on B")
+            func echoStep(_ since:Double)->String {
+                early.step(elapsed:4.4+since,landing:4.4,beatA:0.5,beatB:0.44,rateA:1,rateB:1.1)
+            }
+            try expect(echoStep(-0.53)=="A · Pickup" && echoStep(-0.7)=="A · Last word","old clock pickup")
+            try expect(echoStep(0.21)=="B · Downbeat" && echoStep(0.23)=="B · Reply 1 / 2","new clock reply")
+            try expect(echoStep(0.70)=="B · Reply 2 / 2" && echoStep(0.93)=="B · Release","finished echoes")
+            let crowded=VocalPhrases(measured,[word("last",9.18,9.41,0),word("crowd",9.65,10.07,1)])
+            try expect(WordEcho.Tail.read(crowded,at:10)==nil,"block a pickup over another voice")
+            var corrupt=early.tail
+            corrupt.pickup=9.65
+            try expect(!fitsSet(WordEcho(tail:corrupt,hit:20,taps:early.taps)),"reject off-grid pickup")
             let oldRows=Caption.group([word("tail",9.68,9.91,0)])
             let nextRows=Caption.group([word("back",20.6,20.68,0)])
             func response(_ t:Double)->WordEcho.Reply? {throwTest.reply(at:t,beat:0.5,rateA:1,rateB:1.1)}

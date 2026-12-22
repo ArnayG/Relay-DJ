@@ -136,8 +136,8 @@ struct QueuedMix {
                                          hit:riff.hit,bars:bars)) {return mix}
             } else if stemMove(style) {
                 if let p=VocalPlan.choose(style,a,other,exits:earliest...latest,preferred:end.at,
-                                         limit:limit,hints:hints,manual:manual ? b.position:nil,wordsA:left,wordsB:right),
-                   let mix=printMix(Edit(prepared:a,next:other,style:style,exit:p.exit,hit:p.hit)) {return mix}
+                                         limit:limit,hints:hints,manual:manual ? b.position:nil,wordsA:left,wordsB:right,offerEcho:true),
+                   let mix=printMix(p.edit(a,other,kind:style)) {return mix}
             } else if style==9 {
                 if let x=a.map,let y=other.map,
                    let word=words.best(trackA,trackB,gridA:a.grid,gridB:b.grid,match:match,
