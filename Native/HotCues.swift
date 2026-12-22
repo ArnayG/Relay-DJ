@@ -342,7 +342,46 @@ struct EntryHints {
                 + bonus(p,step)-abs(p-side.position)*0.012-cost
             if value>best {best=value;result=p}
         }
-        return result
+        // A detected drop often sits *inside* the chorus. For a direct
+        // landing, look for the vocal pickup or the preceding drum bar
+        // instead of losing the song entirely. Never modify the user's
+        // hot cues, or move a multi-bar lead-in by changing its end here.
+        guard lead==0,phrasing.available else{return result}
+        let anchor=result ?? drop ?? side.position
+        if let result,phrasing.canEnter(result) {return result}
+        return cleanEntrance(side,phrasing,near:anchor,options:options,limit:latest) ?? result
+    }
+
+    func cleanEntrance(_ side:ScoredSide,_ voice:VocalPhrases,near anchor:Double,
+                       options:[PhraseMap.Boundary],limit:Double)->Double? {
+        guard let map=side.map,side.beat>0,limit>0 else{return nil}
+        let beat=side.beat
+        var winner:Double?,high = -Double.infinity
+        func test(_ t:Double,_ weight:Double) {
+            guard t>=0,t<=limit,voice.canEnter(t) else{return}
+            let sustained=map.density(at:t,beats:8),impact=map.density(at:t,beats:2)
+            guard sustained>0.45,impact>0.30 else{return}
+            let low=map.bass(at:t),before=map.bass(at:t-4*beat)
+            let downbeat=(t-side.grid)/(4*beat)
+            let aligned=abs(downbeat-downbeat.rounded())<0.07
+            let mark=voice.lyricEdge(t)
+            let pickup=mark.post<0.62*beat && mark.pre>0.09
+            var value=min(weight,1.6)*0.58+bonus(t,beat)*0.76
+            value+=0.55*sustained+0.43*impact+0.34*low+0.5*max(0,low-before)
+            value+=(aligned ? 0.48:0)+(pickup ? 0.46:0)
+            value-=abs(t-anchor)/beat*0.046
+            // A few bars of momentum before the hook are preferable to
+            // starting the record just after its best-known line.
+            if t<anchor && anchor-t<=16*beat {value+=0.27}
+            if value>high {winner=t;high=value}
+        }
+        for point in options where abs(point.at-anchor)<40*beat {test(point.at,point.weight)}
+        let start=side.grid+ceil((min(anchor,limit)-side.grid)/beat)*beat
+        for offset in -24...12 {test(start+Double(offset)*beat,0)}
+        if winner==nil {
+            for point in options {test(point.at,point.weight)}
+        }
+        return winner
     }
 }
 extension CueLibrary {

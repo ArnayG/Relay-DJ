@@ -6,7 +6,7 @@ A native two-deck DJ app for Mac. Play from the keyboard or pair an iPad as the 
 
 [First mix](#play-your-first-mix) · [Local analysis](#prepare-your-music) · [Projector](#project-a-song) · [iPad](#connect-an-ipad) · [Requests](Requests/README.md) · [Troubleshooting](#troubleshooting)
 
-**0.9.1 rehearsal preview.** This snapshot changes timing, recommendation scoring, Pitch Play and stage motion. The silent checks below assess control logic. Audition your own tracks and verify physical outputs before relying on it in a set.
+**0.9.2 rehearsal preview.** This release adds waveform plans, Word Echo and two-point lyric sync. The silent checks below assess control logic. Audition your own tracks and verify physical outputs before relying on it in a set.
 
 ## Build the Mac app
 
@@ -53,7 +53,11 @@ Click the board after typing in a search field to return the keyboard to the dec
 
 **Suggested Next** shows up to twelve different recordings per page. Select a row to load the song and move. Use **New Picks** and **Back** to browse. Right-click a title to see other techniques that fit. Blue and red identify the receiving deck. A gold stripe marks an arrangement for that pair.
 
-Read the reason and the **IN** countdown on a row. Press **ARM** to keep that opportunity. **Mix Now** looks for the next suitable phrase and may wait through a line. **Mix Later** looks near the end of the main material. When one move expires, the remaining rows stay in place whenever possible. The score compares the two records’ energy, bass and vocals at their proposed entrances.
+**Plan a mix on the waveform.** With Assist on and the first record playing, load a timed suggestion. Mint **PLAN** marks the proposed overlap on the two track overviews. The white ticks mark the vocal handoff. The scrolling lanes show individual pad gates or echo replies when they come into range. **IN** counts down to the start. Press **ARM** with a few seconds to spare so Relay can prepare the move. The markers turn gold and say **MIX**. If the exact start has passed, choose another phrase. **Mix Now** finds an early opening and **Mix Later** looks for a late one.
+
+**Try Word Echo.** Right-click a Suggested Next title and look for **Word echo** among the alternatives. It appears only with prepared stems, a clear final word and room for at least two replies on the next record. Pick it and press **ARM WORD ECHO**. Listen for the last word to repeat more quietly over the incoming drums. With projector lyrics enabled, a single caption follows those replies and yields to the new singer.
+
+**Full Auto** can reuse a checked phrase from the current page, including an alternate technique on the same record, when the handoff suits Fast or Medium. It checks the whole overlap against the saved drop. When the timing doesn't fit, it searches for a fresh phrase. Near End always uses the late phrase search.
 
 ## Prepare your music
 
@@ -100,6 +104,8 @@ python3 -B Tools/check_pitch_play.py --self-test
 
 For **inspect-picks**, specify the current time on A in seconds and one to twelve candidate tracks. **Page** gives the suggested order. The last line includes the number of failed checks. For **inspect-pads**, specify the proposed four-bar edit start on A and desired entrance on B in seconds. The output shows the selected attack, page, pad sequence and note lengths in beats, or why a pair was skipped. These checks assume straight playback at native speed without manual offsets, live masks or play history.
 
+In **inspect-picks**, **Mix** reports source times for the outgoing release and receiving entrance on measured moves. **Desk** and **Edits** count checked placements including alternatives. **Auto** simulates enabling each pace at the specified time. *reuse* means that the current phrase fits, and *search* means the live planner would need to look for another phrase. These are timing checks. Listen to the transition before performing it.
+
 ### Check Pitch Play in a saved set
 
 Choose **Performance → Show Saved Performances** and find the set’s `set.json`. Replace `SET-ID` with its folder name. Run either command from the project root.
@@ -126,6 +132,10 @@ Pause both decks and stop preparation. Right-click a local track and select **At
 Open **Visuals → Outputs** and choose **Music videos + LED breaks**, **Music videos throughout** or **LED lyrics + lights**. **Film focus → Dream** softens the image while following the subject. **Arrange film + LED wall** places the film and lighting side by side on the Mac or on separate displays. Choose **Wall look → Glass wall** for colors derived from the current frame. **Keep main video clean with LED wall** moves lettering and light breaks to the second window.
 
 Use **Video previews → New preview…** between sets to check a section, including a two-screen view. Starting playback cancels an export. The [film guide](Tools/films/README.md) covers preparation, checks and rebuilding the private gallery. Your edition, analysis results and footage determine the result. The public checkout starts without privately authored cues.
+
+**Fix lyrics that drift.** First Option-drag the lyric strip until an early line is in time. Open **Lyrics** on that deck and select **Pin timing here**. The pin uses the playhead position when the menu opened. At a later line, hold **Shift–Option** and drag the strip left for earlier words or right for later words. Use two lines at least 12 seconds apart, ideally a verse and a late chorus. The first line stays fixed. Release to save for this recording. Escape cancels the drag and Option-double-click clears the pin and both adjustments. Without a pin the stretch starts at zero.
+
+This corrects steady timing drift of up to 5%. A different edit or a missing verse needs a matching lyric sheet. The adjustment applies to both displays and to future phrase searches after the lyric index refreshes. It leaves the audio and beat grid in place.
 
 ## Connect an iPad
 

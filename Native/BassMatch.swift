@@ -2,7 +2,7 @@ import Foundation
 
 // A compact record of what two loops have in common. This travels with the
 // transition so a rehearsal and the live mixer bend the same musical notes.
-struct BassMatch:Codable {
+struct BassMatch:Codable,Equatable {
     let period:Int
     let shift:Double,rhythm:Double,contour:Double,confidence:Double
     let bends:[Float],level:[Float],color:Double

@@ -10,14 +10,18 @@ struct Pick {
     var forecastReason:String?
     var shortReason:String {forecastReason ?? why.components(separatedBy:"   /   ").first ?? why}
     func expires(beat:Double)->Double? {
-        if let cue {return cue.at}
+        if let cue {return cue.deadline}
         return link.map{$0.outTime-4*beat-1.1}
+    }
+    func displayTime(beat:Double)->Double? {
+        cue?.starts ?? link.map{$0.outTime-4*beat}
     }
     func available(at seconds:Double,beat:Double)->Bool {
         guard let until=expires(beat:beat) else{return true}
         return until>seconds
     }
     var arrangementTitle:String? {cue?.album?.title ?? routine?.title}
+    var technique:String {arrangementTitle ?? (cue?.wordEcho != nil ? "Word echo":moveNames[style])}
 }
 struct Info:Decodable {
     let key:String,bpm:String,gain:String
@@ -88,7 +92,8 @@ extension Booth {
             let legend=NSMenu()
             for (line,ink) in [("Blue   •   Load on deck A",blue),("Red   •   Load on deck B",red),
                     ("Gold stripe   •   Custom routine for this pair",gold),("Gold text   •   Wordplay",gold),
-                    ("IN   •   Time to the suggested mix cue",mint),("MAIN   •   Preview on speakers",white),
+                    ("IN   •   Time until the mix starts",mint),("PLAN   •   Loaded suggestion. Press ARM to queue",mint),
+                    ("MIX   •   The handoff is queued",gold),("MAIN   •   Preview on speakers",white),
                     ("CUE   •   Preview on headphones",white),("OUT   •   Select headphone output",white)] {
                 let item=legend.addItem(withTitle:line,action:nil,keyEquivalent:"")
                 item.attributedTitle=NSAttributedString(string:line,attributes:[.foregroundColor:ink])
@@ -119,7 +124,7 @@ extension Booth {
             let area=pickRowRect(n),y=area.minY
             let focus=lock==nil ? white:muted
             let title=p.track.title,artist=p.track.genre
-            let technique=(p.arrangementTitle ?? moveNames[p.style]).uppercased()
+            let technique=p.technique.uppercased()
             let note=p.shortReason
             let bpm=p.track.bpm>0 ? String(format:"%.1f",p.track.bpm):"—"
             let key=p.track.tags?.key ?? ""
@@ -138,8 +143,8 @@ extension Booth {
                 let source=decks[programSide],deadline=p.expires(beat:decks[programSide].beat)
                 text(note,1064,detail,p.arrangementTitle==nil ? 13:12,muted,deadline==nil ? 319:243)
                 if let deadline {
-                    let left=(deadline-source.position)/max(0.01,Double(source.speed.rate))
-                    let time=left>0 ? "IN "+timeString(ceil(left)):"PASSED"
+                    let left=((p.displayTime(beat:source.beat) ?? deadline)-source.position)/max(0.01,Double(source.speed.rate))
+                    let time=deadline>source.position ? "IN "+timeString(ceil(left)):"PASSED"
                     text(time,1309,detail,11,left<6 ? gold:mint,72,.right,true)
                 }
             }

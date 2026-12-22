@@ -15,7 +15,7 @@ enum PitchPage:String,CaseIterable {
 
 /// The complete plan is small enough to check using only cached notes. No
 /// audio, transposition tables or app state are touched by this search.
-struct PitchFingering {
+struct PitchFingering:Equatable {
     struct Strike:Codable,Equatable {
         let at:Double,pad:Int,gate:Double,velocity:Double
     }

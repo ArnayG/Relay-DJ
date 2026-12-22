@@ -15,9 +15,10 @@ extension Booth {
     var bankRange:Range<Int> {MoveBank.banks[bankIndex].indices}
     var bankTitle:String {MoveBank.banks[bankIndex].title.uppercased()}
     func nextBank(){choose([10,16,20,26,32,3][bankIndex])}
-    func deskPlan(_ i:Int)->DeskPlan {
+    func deskPlan(_ i:Int,at move:DeskTiming?=nil)->DeskPlan {
         let a=decks[i],b=decks[1-i]
-        let s=spectra[i].profile(a.position,a.beat),r=spectra[1-i].profile(b.position,b.beat)
+        let s=spectra[i].profile(move?.start ?? a.position,a.beat)
+        let r=spectra[1-i].profile(move?.entry ?? b.position,b.beat)
         return DeskPlan.profile(s,r,direction:direction)
     }
     @objc func setIntent(_ item:NSMenuItem) {

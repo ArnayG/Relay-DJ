@@ -6,14 +6,15 @@ import Foundation
 /// approximate a singer's level. These are design targets for the planner.
 enum EnvelopeTiming {
     static func voiceOut(_ edit:Edit)->Double {
+        if let echo=edit.wordEcho {return (echo.tail.release-edit.start)/edit.a.beat}
         if edit.tunak {return TunakPivot.vocalOut(edit)}
-        return voiceOut(edit.kind,beats:edit.beats,turn:splitMove(edit.kind) ? StemPhrasing(edit).voiceTurn:nil,
+        return voiceOut(edit.kind,beats:edit.beats,turn:splitMove(edit.kind) ? edit.singerTurn ?? StemPhrasing(edit).voiceTurn:nil,
                  period:edit.bassMatch?.period,pivotStart:edit.pivot?.start)
     }
 
     static func voiceIn(_ edit:Edit)->Double {
         if edit.tunak {return TunakPivot.response-16}
-        return voiceIn(edit.kind,beats:edit.beats,turn:splitMove(edit.kind) ? StemPhrasing(edit).voiceTurn:nil)
+        return voiceIn(edit.kind,beats:edit.beats,turn:splitMove(edit.kind) ? edit.singerTurn ?? StemPhrasing(edit).voiceTurn:nil)
     }
 
     /// Outgoing source beats after the first downbeat of the gesture.

@@ -274,7 +274,7 @@ extension Booth {
     func printedPitch(_ i:Int)->PrintedPitch? {
         guard let move=auto,move.kind==PitchArrange.style,move.to==1-i,
               let e=decks[move.to].edit,let part=e.pitchPerformance else{return nil}
-        let t=decks[move.to].renderPosition
+        let t=decks[move.to].heardElapsed
         guard t>0 else{return nil}
         return PrintedPitch(part:part,beat:t/e.unit,beats:e.beats)
     }

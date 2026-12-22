@@ -53,6 +53,9 @@ struct PickSource {
     let echoA:Float
     var link:Connection?,routine:PairRoutine?
     var album:AlbumRoute?
+    var desk:DeskTiming?
+    var timedEdit:EditTiming?
+    var named:PickCue.Named?
     var loaded:SongSide?,spectrumB:Spectrum?,echoB:Float=0,manual=false
 
     func render(cancelled:()->Bool={false})throws->TrialClip {
@@ -73,7 +76,7 @@ struct PickSource {
         guard !cancelled() else{throw CancellationError()}
         if let album {
             guard !manual,album.style==style,AlbumRoute.match(origin,target)==album,
-                  let e=album.plan(source,b) else{
+                  let e=album.plan(source,b),named?.matches(e) ?? true else{
                 throw BuildFailure("Custom break no longer fits • choose another phrase")
             }
             return try TrialClip(audio:e.render(),pitch:e.b,label:e.label,at:e.start,hit:e.hit)
@@ -85,19 +88,22 @@ struct PickSource {
             entries:hints,wordsA:wordsA,wordsB:wordsB,manual:manual,connection:link)
         if !renderedMove(style) {
             let levels=spectrumB ?? Spectrum(b.pcm)
-            let desk=try DeskPreview(request,spectra:[spectrum,levels],intent:intent,echo:[echoA,echoB])
+            let desk=try DeskPreview(request,spectra:[spectrum,levels],intent:intent,echo:[echoA,echoB],stored:self.desk)
             guard !cancelled() else{throw CancellationError()}
             return try TrialClip(audio:desk.render(),pitch:nil,label:desk.label,at:desk.at,hit:desk.entry)
         }
         let edit:Edit
         if let routine {
             guard routine.style==style,match.compatible,match.synced,
-                  let exact=routine.make(source,b,limit:b.length) else{
+                  let exact=routine.make(source,b,limit:b.length),named?.matches(exact) ?? true else{
                 throw BuildFailure("Custom entry has passed • try the next phrase")
             }
             edit=exact
         }else{
-            guard let current=request.plan(),current.kind==style else{
+            let proposed:Edit?
+            if let timedEdit {proposed=timedEdit.resolve(request)}
+            else {proposed=request.plan()}
+            guard let current=proposed,current.kind==style else{
                 throw BuildFailure(request.message.isEmpty ? "That mix window has passed":request.message)
             }
             edit=current
@@ -116,15 +122,17 @@ extension Booth {
         let lead=programSide,a=decks[lead],b=decks[1-lead]
         let target=p?.track ?? b.track!
         var side=SongSide(a)
-        if let cue=p?.cue ?? (p==nil ? upcoming:nil),cue.from==a.track.key,cue.at>side.position {side.position=cue.at}
+        let forecast=p?.cue ?? (p==nil ? upcoming:nil)
+        if let cue=forecast,cue.from==a.track.key,cue.deadline>side.position {side.position=cue.at}
         let match=DeckMatch(a.track,speed:side.speed,shift:side.shift,locked:side.locked,to:target)
         var inputs=PickSource(origin:a.track,source:side,spectrum:spectra[lead],target:target,style:p?.style ?? style,
                               match:match,hints:CueLibrary.shared.hints(target),
                               wordsA:transcripts[a.track.index] ?? [],wordsB:transcripts[target.index] ?? [],
                               intent:direction,echoA:a.echo.wetDryMix,link:p?.link,routine:p?.routine,
-                              album:p?.cue?.album)
+                              album:forecast?.album,desk:forecast?.desk,timedEdit:forecast?.edit,named:forecast?.named)
         if p==nil {
             inputs.loaded=SongSide(b);inputs.spectrumB=spectra[1-lead]
+            inputs.routine=pairRoutine;inputs.link=chosenPair
             inputs.manual=b.manualCue || abs(b.position-b.cue)>0.02
             inputs.echoB=b.echo.wetDryMix
             if let route=AlbumRoute.match(a.track,b.track),route.style==style,route.plan(a,b) != nil {

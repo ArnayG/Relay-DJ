@@ -54,7 +54,8 @@ extension Booth {
             guard self.allowTransportTouch() else{return}
             self.cancel();d.loopStart=nil;d.seek((self.down.x-x-14)/670*d.duration,play:d.running);self.active=i
         }))
-        if let alt=d.alternate,queuedStart(i)==nil,CueLibrary.shared.correctedDrop(t) != alt.at {
+        let mark=mixMark(i)
+        if let alt=d.alternate,mark==nil,CueLibrary.shared.correctedDrop(t) != alt.at {
             let at=x+14+670*alt.at/d.duration
             let flag=R(x:clamp(at-10,x+14,x+658),y:109,width:25,height:11)
             line(at,97,at,120,mint,1.5)
@@ -67,14 +68,23 @@ extension Booth {
                 menu.popUp(positioning:nil,at:NSPoint(x:flag.minX,y:flag.maxY),in:self)
             }))
         }
-        if let time=queuedStart(i) {
-            let at=x+14+670*time/d.duration
-            line(at,97,at,120,mint,2)
-            let edge=clamp(at-11,x+14,x+658)
-            box(R(x:edge,y:108,width:25,height:12),mint)
-            text("MIX",edge,108,10,bg,25,.center)
+        if let mark,d.duration>0 {
+            func point(_ time:Double)->Double {x+14+670*clamp(time/d.duration)}
+            let at=point(mark.start),end=point(mark.stop),accent=point(mark.accent)
+            let ink=mark.armed ? gold:mint
+            if end-at>2 {
+                box(R(x:at,y:97,width:end-at,height:23),ink.withAlphaComponent(0.16))
+                line(at,119,end,119,ink,2)
+                line(end,112,end,120,ink)
+                if accent-at>3 && end-accent>3 {line(accent,98,accent,106,white,1.5)}
+            }
+            line(at,97,at,120,ink,1.5)
+            // Keep the overlap and first transient visible to the right.
+            let edge=at>=x+48 ? at-33:at+2
+            box(R(x:edge,y:108,width:31,height:12),mark.armed ? ink:bg,0,mark.armed ? nil:ink)
+            text(mark.label,edge,108,10,mark.armed ? bg:ink,31,.center)
         }
-        drawBeatDisplay(i,at:p)
+        drawBeatDisplay(i,at:p,mark:mark)
     }
     func deckUI(_ i:Int){
         let x=Double(i)*784,d=decks[i],c=colors[i],p=d.position
@@ -227,7 +237,7 @@ extension Booth {
                 status(m.status,"Mashup   /   A + B",mint)
             } else if let a=auto {
                 let now=clock,delay=max(0,a.at-now),into=decks[a.to]
-                let p=into.edit.map{clamp(into.renderPosition/$0.duration)} ?? clamp((now-a.at)/a.len)
+                let p=into.edit.map{clamp(into.heardElapsed/$0.duration)} ?? clamp((now-a.at)/a.len)
                 let edit=exchange?.edit ?? into.edit
                 let step=edit.map{AssistTiming.phase($0.step(p),from:1-a.to)}
                 let direction=AssistTiming.direction(1-a.to)
@@ -260,8 +270,11 @@ extension Booth {
             } else if d.running,let issue=assistIssue(to:1-lead,route:.move(style)) {
                 status("Check mixer",issue,gold)
             } else if let cue=upcoming {
-                let seconds=max(0,(cue.at-d.position)/cue.tempo)
-                button("ARM "+timeString(cue.at)+"   •   IN "+timeString(ceil(seconds)),R(x:left,y:587,width:width,height:35),mint,false,13){[unowned self] in self.queueSuggestion(cue)}
+                let seconds=max(0,(cue.starts-d.position)/cue.tempo)
+                let name=cue.wordEcho==nil ? "ARM":"ARM WORD ECHO"
+                let when=cue.wordEcho==nil ? " "+timeString(cue.starts):""
+                let urgent=(cue.deadline-d.position)/cue.tempo<5
+                button(name+when+"   •   IN "+timeString(ceil(seconds)),R(x:left,y:587,width:width,height:35),urgent ? gold:mint,false,13){[unowned self] in self.queueSuggestion(cue)}
             } else if let pair=pairRoutine,style==pair.style {
                 status("PAIR   /   "+pair.title,pair.detail,gold)
             } else {

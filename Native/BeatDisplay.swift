@@ -3,7 +3,7 @@ import AppKit
 extension Booth {
     // The overview above these lanes still owns track seeking. Both rulers
     // use wall seconds per pixel, so synced decks line up at different rates.
-    func drawBeatDisplay(_ i:Int,at heard:Double) {
+    func drawBeatDisplay(_ i:Int,at heard:Double,mark:MixMark?=nil) {
         let d=decks[i]
         guard let track=d.track,let context=NSGraphicsContext.current?.cgContext,
               heard.isFinite,d.duration>0 else{return}
@@ -24,14 +24,14 @@ extension Booth {
         // The library applies the DJ's per-track lyric offset to transcripts.
         // Use every word, including short words excluded from Wordplay.
         if let words=displayWords(track.index),!words.isEmpty {
-            lane.words(words,offset:pendingLyricOffset(track),timeline:wordTimelines[track.index])
+            lane.words(words,clock:pendingLyricClock(track),timeline:wordTimelines[track.index])
         }
         if let slide=lyricSlide,slide.side==i,slide.key==track.key {
             let badge=R(x:8,y:lane.lyricY,width:140,height:17)
             box(badge,colors[i])
-            label(String(format:"LYRICS    %+.0f ms",slide.value*1000),badge,12,bg)
+            label(slide.badge,badge,12,bg)
         }
-        if let time=queuedStart(i) {lane.handoff(at:time)}
+        if let mark {lane.handoff(mark)}
         if track.file != nil {
             let edited=track.analysis?.manualGrid==true
             button("GRID",R(x:4,y:lane.waveY-10,width:54,height:20),edited ? gold:colors[i],edited,11){[unowned self] in
@@ -174,8 +174,8 @@ private struct BeatLane {
             text("\(current/4+1).\(current%4+1)",18,rulerY-0.5,12,white,40,.center,true)
         }
     }
-    func words(_ words:[Word],offset:Double,timeline:WordTimeline?) {
-        let heard=self.heard-offset
+    func words(_ words:[Word],clock:LyricClock,timeline:WordTimeline?) {
+        let heard=clock.raw(self.heard)
         fill(0,lyricY,1400,17,bg)
         // Locate the word at the engine's audible source position. Binary
         // search is independent of seeking, changing rate and looping back.
@@ -187,7 +187,7 @@ private struct BeatLane {
             var k=direction==1 ? pivot:pivot-1
             var edge=direction==1 ? 704.0:696.0
             while words.indices.contains(k) {
-                let word=words[k],start=x(word.start+offset),end=x(word.end+offset)
+                let word=words[k],start=x(clock.time(word.start)),end=x(clock.time(word.end))
                 guard start<1400,end>0 else{break}
                 let singing=k==active
                 // Only move the label to avoid crowding. The needle and
@@ -213,14 +213,30 @@ private struct BeatLane {
             }
         }
     }
-    func handoff(at seconds:Double) {
-        let mark=x(seconds)
-        guard (0...1400).contains(mark) else{return}
+    func handoff(_ plan:MixMark) {
+        let mark=x(plan.start),end=x(plan.stop),accent=x(plan.accent)
         let y=side==0 ? 142.0:188.0
-        fill(mark-1,y,2,18,gold)
+        let ink=plan.armed ? gold:mint
+        if end>0,mark<1400,end>mark+4 {
+            let l=max(0,mark),r=min(end,1400)
+            fill(l,y+16,max(0,r-l),2,ink.withAlphaComponent(0.7))
+            if accent>mark+4 && accent<end-4 {fill(accent-1,y+10,2,8,white)}
+            fill(end-1,y+11,2,7,ink)
+        }
+        plan.gates {time,duration,pad in
+            let left=x(time),right=x(time+duration)
+            guard left<1400,right>0 else{return}
+            let v=y+12-Double(pad)*1.4
+            let lit=time<=heard && heard<time+duration
+            fill(left-1,v-1,max(3,right-left+1),5,bg)
+            fill(left,v,max(2,right-left-1),3,lit ? white:ink)
+        }
+        guard (0...1400).contains(mark) else{return}
+        fill(mark-1,y,2,18,ink)
         let flag=mark>1365 || (mark<700 && mark>664) ? mark-32:mark+1
-        fill(flag,y+2,31,14,gold)
-        text("MIX",flag,y+1,12,bg,31,.center,true)
+        fill(flag,y+2,31,14,ink)
+        if !plan.armed {fill(flag+1,y+3,29,12,bg)}
+        text(plan.label,flag,y+1,plan.armed ? 12:10,plan.armed ? bg:ink,31,.center,true)
     }
 }
 

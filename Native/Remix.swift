@@ -81,6 +81,7 @@ struct Edit {
     // A prepared choice freezes the exact attack and pad order even if the
     // performer changes the backing selector while this mix is armed.
     var pitchPlan:PitchFingering?
+    var wordEcho:WordEcho?
     var tunak=false,holi=false
     var pivot:MetricPivot? {kind==19 ? MetricPivot(b.beat/unit):nil}
     var beats:Double {Double(bars*4)}
@@ -89,7 +90,7 @@ struct Edit {
     var seconds:Double {duration/b.speed}
     var overlap:Double {beats*a.beat/a.speed}
     var lead:Double {longOverlap(kind) ? beats:kind==16 ? Double(bassMatch?.period ?? 2):0}
-    var label:String {holi ? "Holi Break":tunak ? "Dhol pivot":(routine?.title ?? moveNames[kind])}
+    var label:String {holi ? "Holi Break":tunak ? "Dhol pivot":wordEcho != nil ? "Word echo":(routine?.title ?? moveNames[kind])}
     // One B hot cue, with a second virtual pad tuned a fourth lower. Cue
     // starts are on A's grid. B's vocal still plays at its natural rate.
     @inline(__always) private func hookOffset(_ z:Double)->Double {
@@ -206,7 +207,7 @@ struct Edit {
         case 27:return x<4 ? "Catch the drums":x<6 ? "Trade eighths":"Triplet pickup"
         case 28:return x<4 ? "Separate A":"A vocal · B drums"
         case 29:return x<2 ? "Clear the voice":x<4 ? "Incoming hook":x<5 ? "Leave space":x<5.5 ? "Fourth down":x<6 ? "Back to pitch":"Release the hook"
-        case 30:return x<4 ? "Keep A’s lead":"Vocal delay"
+        case 30:return x<4 ? "Keep A’s lead":wordEcho != nil ? "Catch the last word":"Vocal delay"
         case 31:return x<beats/2 ? "B voice · A groove":"Trade the backing"
         case 32:return x<beats/2 ? "Bring in the new kit":x<beats/2+4 ? "Bass over the old hook":"Trade the voices"
         case 33:return x<beats/2-4 ? "Finish the line":x<beats/2 ? "Hook over the old groove":"Reveal the band"
@@ -452,8 +453,14 @@ struct Edit {
                     // Keep a little backing under a breath. Limit the delay
                     // to the last words so the whole phrase is never doubled.
                     vocalA=0.70*smooth((z-2.25)/2.60)
-                    ga=smooth(remaining/0.30)
-                    wet=0.53*smooth((z-6.25)/0.36)
+                    if let wordEcho {
+                        // Finish the word. The post-roll below repeats the
+                        // isolated syllable without any of A's drums.
+                        ga=smooth(remaining*a.beat/wordEcho.tail.fade)
+                    }else{
+                        ga=smooth(remaining/0.30)
+                        wet=0.53*smooth((z-6.25)/0.36)
+                    }
                     feedbackGain=0.49;tailDamping=0.51
                 case 31:
                     let reveal=smooth((z-1.08)/0.16),trade=smooth((z-beats*0.5+1.23)/2.46)
@@ -609,6 +616,21 @@ struct Edit {
                     kind==18 ? 0.63+0.37*smooth(remaining/0.18):1
                 let y=left+right*stitch+tail*echo*duck
                 out[n]=Float(y)
+            }
+            if let answer=wordEcho,kind==30,let voxA {
+                let first=answer.tail.attack*rate-vaFirst
+                let length=answer.tail.length
+                let ticks=Int((length*rate/stepA).rounded(.down))
+                for (index,beat) in answer.taps.enumerated() {
+                    let to=landing+Int((beat*b.beat*rate).rounded())
+                    guard to>=landing,ticks>1,to+ticks<count else{continue}
+                    let gain=WordEcho.gain(index)
+                    for j in 0..<ticks {
+                        let p=Double(j)*stepA
+                        let envelope=WordEcho.edge(p/rate,duration:length)
+                        out[to+j]+=Float(at(voxA,first+p,vaCount)*gain*envelope)
+                    }
+                }
             }
         }
         bridge?.print(into:clip,edit:self,landing:landing)

@@ -6,6 +6,7 @@ import AVFoundation
 struct LivePhaseLock {
     let to:Int,host:UInt64
     let original:(position:Double,rate:Float,shift:Int,locked:Bool)?
+    var follow=true
     var error=0.0,updates=0
     var lastTime=0.0
 
@@ -41,6 +42,34 @@ extension Deck {
 }
 
 extension Booth {
+    /// Use the same host clock for the first sample and fader. Echo and
+    /// Cut still run at B's own speed. A timer redraw can be a whole frame
+    /// late on a busy projector and must not decide when B starts playing.
+    func armDesk(_ timing:DeskTiming,to i:Int,match:DeckMatch)->Double? {
+        let a=decks[1-i],b=decks[i]
+        guard !b.running,a.loopStart==nil,b.loopStart==nil else{return nil}
+        var next=SongSide(b)
+        if timing.synced,match.synced {next.speed=match.rate}
+        guard timing.synced==(match.synced && DeskTiming.lead(style)>0),
+              timing.fits(SongSide(a),next,style:style) else{
+            message="The beat grid changed • choose a new mix";return nil
+        }
+        guard checkSelectedPart(i,at:timing.until) else{return nil}
+        let current=mach_absolute_time()
+        let pos=a.beatAtHost(current).map{a.grid+$0*a.beat} ?? a.position
+        let wait=(timing.start-pos)/timing.speedA
+        guard wait>=0.04 else{message="That cue passed • choose the next phrase";return nil}
+        let host=current+AVAudioTime.hostTime(forSeconds:wait)
+        let original=(b.position,b.speed.rate,b.speed.shift,b.keyLock)
+        phaseLock=LivePhaseLock(to:i,host:host,original:original,follow:timing.synced)
+        if timing.synced {
+            armMatch(i,rate:match.rate,shift:match.shift,locked:true,delay:wait)
+        }
+        b.seek(timing.entry,play:true,at:AVAudioTime(hostTime:host))
+        let now=mach_absolute_time()
+        return now<host ? AVAudioTime.seconds(forHostTime:host-now):0
+    }
+
     func armLivePhase(to i:Int,match:DeckMatch,delay:Double,room:Double,fixed:Bool=false)->Double? {
         let a=decks[1-i],b=decks[i]
         guard match.synced,jog==nil,a.loopStart==nil,b.loopStart==nil else{return delay}
@@ -75,7 +104,7 @@ extension Booth {
     }
 
     func followLivePhase(){
-        guard var lock=phaseLock else{return}
+        guard var lock=phaseLock,lock.follow else{return}
         let host=mach_absolute_time(),a=decks[1-lock.to],b=decks[lock.to]
         guard host>lock.host,AVAudioTime.seconds(forHostTime:host-lock.host)>0.12,
               jog==nil,manual[lock.to].bendBase==nil,manual[1-lock.to].bendBase==nil,

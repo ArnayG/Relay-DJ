@@ -5,6 +5,7 @@ struct StageRouting {
         let i:Int,now:Double
         let vocal:Int?,vocalTime:Double
         var bridge=false,playing=true
+        var reply:WordEcho.Reply?
 
         // Preview and rendered edits already have a single mapped source.
         static func mapped(_ i:Int,_ t:Double,bridge:Bool=false,suppress:Bool=false,playing:Bool=true)->Cue {
@@ -127,7 +128,12 @@ final class Stage:NSView {
         let clock=previewTime ?? b.clock, dt=clamp(clock-lastTime,0,0.08)
         lastTime=clock
         let cue=source(b),deck=b.decks[cue.i]
-        let wordsAt=cue.vocalTime-(cue.vocal.map{b.pendingLyricOffset(b.decks[$0].track)} ?? 0)
+        let sheetTime=cue.vocal.map{b.pendingLyricClock(b.decks[$0].track).raw(cue.vocalTime)} ?? cue.vocalTime
+        let projected=cue.vocal.flatMap{b.projectorLines(b.decks[$0].track.index)}
+        let reply=cue.reply.flatMap{answer in
+            answer.line(b.projectorLines(b.decks[1-cue.i].track.index),over:projected,at:cue.now,sheetTime:sheetTime)
+        }
+        let wordsAt=reply==nil ? sheetTime:cue.now
         let bands=b.spectra[cue.i].at(cue.now)
         let low=clamp(bands.z*5.8),mid=clamp(bands.y*6),high=clamp(bands.x*16)
         let playing=cue.playing
@@ -252,7 +258,7 @@ final class Stage:NSView {
             (previewCompanion || (b.ledWindow?.isVisible==true && b.ledWindow?.isMiniaturized != true))
         // The wall and the footage share one choice of vocalist and clock.
         // The controller can still show speech estimates in the silent gaps.
-        let audience=cue.vocal.flatMap{b.projectorLines(b.decks[$0].track.index)}
+        let audience=reply.map{[$0]} ?? projected
         let lyricsEnabled=b.stageWords && !separatelyLit && (previewWord != nil || audience?.isEmpty==false)
         // An unmatched recording has no film to follow. Give its audio a
         // dedicated light performance, preserving dual-screen separation.
@@ -295,6 +301,9 @@ final class Stage:NSView {
                 ? audience:nil
             let tunak=voice.map{b.decks[$0].track.song.record==TunakPivot.record} ?? false
             var title=words.flatMap{LEDPhrase.read($0,at:wordsAt,tunak:tunak)}
+            if reply != nil,let answer=cue.reply,!reduced {
+                title?.opacity *= Float(0.81+answer.accent*0.4)
+            }
             if let shot=transition,let e=pairShot,title != nil {
                 // These two cuts hand over the vocal before the fader
                 // midpoint. Finish the word in the outgoing light.
@@ -421,8 +430,10 @@ final class Stage:NSView {
                 } else {at=now}
                 let old=pairShot.map{$0.start+p*$0.beats*$0.a.beat} ?? 0
                 let m=max(0,(at-live.grid)/live.beat)
-                let words=handwritten
-                let delay=chosen == -7 ? (b.lyricOffsets[live.track.key] ?? 0):b.pendingLyricOffset(live.track)
+                let words=handwritten && (chosen != -7 || reply==nil)
+                // Bilingual lettering reads an independent, unshifted sheet.
+                let timing=chosen == -7 ? b.lyricClock(live.track):b.pendingLyricClock(live.track)
+                let delay=at-timing.raw(at)
                 var look=StageFilm.Look(lens:.init(Float(delay),reduced ? 1:0,0,0),
                     air:.init(Float(p),Float(old),Float(at),words ? 1:0),
                     lyricReference:chosen == -7 ? live.track.file.map{TrackAnalysis.hash($0.path)}:nil)
@@ -515,7 +526,7 @@ final class Stage:NSView {
         // takes back the entire picture through its own transition.
         var exposure:CGImage?
         var dissolve=0.0
-        if b.stageMoments && !reduced && !custom && dive==nil,let voice,let lines,
+        if reply==nil,b.stageMoments && !reduced && !custom && dive==nil,let voice,let lines,
            b.allowStageSpeech || b.stagePassages[b.decks[voice].track.index]==nil,
            let feature=moments.cue(lines:lines,at:wordsAt,track:b.decks[voice].track.key) {
             let room=transition.map{clamp(1-10*min($0.position,1-$0.position))} ?? 1
@@ -578,6 +589,11 @@ final class Stage:NSView {
     }
 
     private func source(_ b:Booth)->StageRouting.Cue {
+        func landing(_ e:Edit,_ side:Int,_ now:Double,_ playing:Bool)->StageRouting.Cue {
+            var out=StageRouting.Cue.mapped(side,now,bridge:e.kind==9 && now-e.hit<e.b.beat*1.5,playing:playing)
+            if playing {out.reply=e.wordEcho?.reply(at:now,beat:e.b.beat,rateA:e.a.speed,rateB:e.b.speed)}
+            return out
+        }
         func pitch(_ e:Edit,_ z:Double,_ to:Int,_ playing:Bool)->StageRouting.Cue? {
             guard e.kind==PitchArrange.style,z>=0,let part=e.pitchPerformance,part.span != nil else{return nil}
             let incoming=e.incoming(at:z*e.unit)
@@ -595,6 +611,8 @@ final class Stage:NSView {
             return .mapped(1-to,e.start+z*e.a.beat,suppress:z>=4,playing:playing)
         }
         if let previewTime {
+            if let e=previewPair,e.wordEcho != nil,let at=previewIncomingTime,at>=e.hit,
+               previewTime>=e.start+e.overlap {return landing(e,1,at,true)}
             if let e=previewPair,let cue=pitch(e,(previewTime-e.start)*e.beats/e.overlap,1,true) {return cue}
             if let e=previewPair,let at=previewIncomingTime,e.isLoopExchange {
                 let z=(previewTime-e.start)*e.beats/e.overlap
@@ -613,7 +631,7 @@ final class Stage:NSView {
         }
         if let plan=b.auto,b.exchange==nil,let edit=b.decks[plan.to].edit {
             let player=b.decks[plan.to]
-            let t=max(0,player.renderPosition-clamp(player.player.outputPresentationLatency,0,1.5)*edit.b.speed)
+            let t=player.heardElapsed
             let hit=edit.unit*edit.beats
             if t>0 && t<hit {
                 let z=t/edit.unit
@@ -648,7 +666,7 @@ final class Stage:NSView {
                 let effects=(edit.kind==36 && z>=4) || (edit.kind==25 && z>=(edit.drumSource == nil ? EnvelopeTiming.voiceOut(edit):3.5)) || (edit.kind==19 && z>=EnvelopeTiming.voiceOut(edit)) || ([7,24,26].contains(edit.kind) && z>=2) || (edit.kind==5 && z>=3) || (edit.kind==29 && z>=1.92) || (edit.kind==28 && z>=edit.beats-0.21) || (edit.kind==27 && z>=4) || (edit.kind==6 && z>=(edit.a.stem==nil ? 4:2)) || (edit.kind==8 && z>=5)
                 return .mapped(1-plan.to,p,bridge:edit.kind==9 && t>hit-edit.unit*1.5,suppress:effects,playing:player.running)
             }
-            if t>=hit {return .mapped(plan.to,edit.incoming(at:t),bridge:edit.kind==9 && t-hit<edit.b.beat*1.5,playing:player.running)}
+            if t>=hit {return landing(edit,plan.to,edit.incoming(at:t),player.running)}
         }
         var exchange:(to:Int,progress:Double,kind:Int)?
         if let plan=b.auto,let live=b.exchange,plan.len>0 {

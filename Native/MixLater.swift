@@ -9,6 +9,16 @@ struct QueuedMix {
     let start:Double,ending:Ending
     let edit:Edit?,loop:LoopSignal?,clip:AVAudioPCMBuffer?
     var hold:PhraseHold = .checking
+    var desk:DeskTiming?
+    var pinned=false
+
+    enum Timing {case wait,submit,missed,findNext}
+    static func timing(_ delay:Double,pinned:Bool)->Timing {
+        guard delay.isFinite else{return .missed}
+        if delay>scheduleLead {return .wait}
+        if delay>0.08 {return .submit}
+        return pinned ? .missed:.findNext
+    }
 
     struct Request {
         let side:Int,style:Int,a:SongSide,b:SongSide,match:DeckMatch,manual:Bool
@@ -68,21 +78,23 @@ struct QueuedMix {
                 return QueuedMix(from:side,choice:style,kind:e.kind,source:a,target:b,
                                  start:e.start,ending:end,edit:e,loop:loop,clip:clip)
             }
-            func desk(_ kind:Int,_ beats:Double)->QueuedMix? {
-                let original=end.at-beats*a.beat
-                let start=VocalPhrases(a,left).desk(kind,from:a.position,speed:a.speed,proposed:original,near:original)
-                guard start>=soon else{return nil}
+            func desk(_ kind:Int)->QueuedMix? {
+                let original=end.at-DeskMotion.length(kind,pulse:a.beat/a.speed)*a.speed
+                let receiver=DeskTiming.lead(kind)==0 ? b:other
+                let request=EditRequest(source:a,incoming:receiver,style:kind,match:match,
+                    entries:hints,wordsA:left,wordsB:right,manual:manual)
+                guard let timing=request.deskTiming(near:original),timing.start>=soon else{return nil}
                 return QueuedMix(from:side,choice:style,kind:kind,source:a,target:b,
-                                 start:start,ending:Ending(beat:a.beat,at:start+beats*a.beat,reason:end.reason),edit:nil,loop:nil,clip:nil)
+                                 start:timing.start,ending:Ending(beat:a.beat,at:timing.end,reason:end.reason),
+                                 edit:nil,loop:nil,clip:nil,desk:timing)
             }
             func fallback()->QueuedMix? {
                 if !keepStemMix,let hit=landing(0),let mix=printMix(Edit(prepared:a,next:other,style:18,exit:end.at,hit:hit)) {return mix}
-                return desk(1,2)
+                return desk(1)
             }
             if !renderedMove(style) {
                 if (style==0 || style>=10) && !match.synced {return fallback()}
-                let length:Double=style==10 || style==14 ? 16:style==1 ? 2:style==2 ? 0:8
-                return desk(style,length) ?? fallback()
+                return desk(style) ?? fallback()
             }
             let earliest=max(soon+4*a.beat,end.at-10)
             let latest=min(end.at+6,a.length-0.12)
@@ -165,6 +177,7 @@ extension Booth {
         if i==q.from {return q.start}
         if let loop=q.loop {return loop.startB}
         if let e=q.edit {return e.incoming(at:0)}
+        if let desk=q.desk {return desk.entry}
         return nil
     }
     func clearLater() {
@@ -227,7 +240,7 @@ extension Booth {
                 // Don't delay Mix Now, a track load or the original deadline
                 // while checking the extra music and rendering any new clip.
                 DispatchQueue.global(qos:.utility).async { [weak self] in
-                    let option=plan.phraseHold(words:req.left)
+                    let option=plan.phraseHold(words:req.left,right:req.right)
                     DispatchQueue.main.async { [weak self] in
                         guard let self,self.laterToken==installed else{return}
                         self.later?.hold=option
@@ -240,6 +253,7 @@ extension Booth {
         let i=q.from,a=decks[i],b=decks[1-i]
         return canQueue && a.running && i==programSide && q.choice==style &&
             a.buffer===q.source.pcm && b.buffer===q.target.pcm &&
+            a.grid==q.source.grid && b.grid==q.target.grid && a.beat==q.source.beat && b.beat==q.target.beat &&
             abs(b.position-q.target.position)<0.02 &&
             a.speed.shift==q.source.shift && b.speed.shift==q.target.shift &&
             a.keyLock==q.source.locked && b.keyLock==q.target.locked &&
@@ -254,20 +268,34 @@ extension Booth {
             clearLater();message=issue;return
         }
         guard stillQueued(q) else{
-            clearLater();return
+            clearLater()
+            if q.pinned {message="Deck timing changed • select a new phrase"}
+            return
         }
         let host=mach_absolute_time()
         let pos=a.beatAtHost(host).map{a.grid+$0*a.beat} ?? a.position
         let delay=(q.start-pos)/q.source.speed
-        guard delay<=QueuedMix.scheduleLead else{return}
+        let action=QueuedMix.timing(delay,pinned:q.pinned)
+        if action == .wait {return}
+        // A click on ARM consents to one specific exchange. A delayed
+        // event loop must not turn that into a different, immediate move.
+        if action == .missed {
+            clearLater();loadedCue=nil
+            message="That phrase passed • choose another cue"
+            return
+        }
+        let marks=[mixMark(0),mixMark(1)]
         driveMixerReturn(at:.infinity)
         later=nil;laterToken &+= 1
         stopListen()
         if q.kind != style {style=q.kind;chosen=false;chosenPair=nil}
-        guard delay>0.08 else{
+        if action == .findNext {
             message="Late phrase passed • mixing now";launch();return
         }
-        guard let e=q.edit else{launch(queuedDelay:delay);return}
+        // The audio host owns the last 1.65 seconds of countdown. Retain
+        // the small display coordinates, never the preparation buffers.
+        defer {if auto != nil {scheduledMarks=marks}}
+        guard let e=q.edit else{launch(queuedDelay:delay,placement:q.desk);return}
         if e.onDeck {armExchange(e,to:1-i,banks:q.loop);return}
         guard let clip=q.clip else{message="Could not schedule "+e.label;return}
         guard armPrinted(e,clip,to:1-i) else{return}

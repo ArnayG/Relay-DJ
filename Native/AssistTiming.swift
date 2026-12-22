@@ -25,7 +25,7 @@ extension QueuedMix {
     // Work only from the immutable queue snapshot. Never move a lyric,
     // matched loop, paired routine, double drop or isolated stem arrangement
     // away from its prepared musical event. Keep the exact incoming cue.
-    func phraseHold(words:[Word])->PhraseHold {
+    func phraseHold(words:[Word],right:[Word]=[])->PhraseHold {
         guard source.known,let map=source.map else{return .blocked("NO GRID")}
         guard loop==nil,edit?.routine==nil,!stemMove(kind),!splitMove(kind),
               ![9,16,19,20,25,36].contains(kind) else{return .blocked("FIXED CUE")}
@@ -41,7 +41,12 @@ extension QueuedMix {
             // each extra bar and at the beginning of the shifted handoff.
             guard (0..<bars).allSatisfy({map.density(at:exitTime+Double($0*4)*beat)>0.16}),
                   map.density(at:next-2*beat,beats:2)>0.20 else{continue}
-            var moved:Edit?,audio:AVAudioPCMBuffer?
+            var moved:Edit?,audio:AVAudioPCMBuffer?,laterDesk=desk
+            if var timing=desk {
+                timing.start=next
+                guard timing.inspect(VocalPhrases(source,words),VocalPhrases(target,right)).clean else{continue}
+                laterDesk=timing
+            }
             if let edit {
                 guard let replacement=Edit(prepared:edit.a,next:edit.b,style:kind,
                                            exit:exit,hit:edit.hit,bars:edit.bars),
@@ -56,7 +61,7 @@ extension QueuedMix {
             }
             let end=Ending(beat:beat,at:exit,reason:"Held \(bars) bars")
             let replacement=QueuedMix(from:from,choice:choice,kind:kind,source:source,target:target,
-                                      start:next,ending:end,edit:moved,loop:nil,clip:audio,hold:.used(bars))
+                                      start:next,ending:end,edit:moved,loop:nil,clip:audio,hold:.used(bars),desk:laterDesk)
             return .ready(bars,replacement)
         }
         return .blocked("LAST PHRASE")

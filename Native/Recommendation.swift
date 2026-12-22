@@ -44,7 +44,9 @@ final class PickWorker {
 
 private struct RecordSide:ScoredSide {
     var pitchPart=LeadPhrase.Part.selected
-    let track:Track,position:Double,speed:Double,length:Double,grid:Double
+    let track:Track,position:Double
+    var speed:Double
+    let length:Double,grid:Double
     let frames:Int,map:PhraseMap?,words:[Word],hints:EntryHints
     var heardFrom=0.0
     var known:Bool {track.bpm>0}
@@ -133,9 +135,20 @@ private struct PickTarget {
 private final class PickPhrasing {
     private struct Key:Hashable {let position:Double,beats:Int,after:Double,advance:Double}
     struct Turn {let start,release,end:Double}
-    private let guide:VocalPhrases
+    let guide:VocalPhrases
     private var found=[Key:Turn](),rejected=Set<Key>()
+    private var deskStarts=[Key:Double]()
     init(_ source:RecordSide){guide=VocalPhrases(source,source.words)}
+    func desk(_ source:RecordSide,_ kind:Int)->Double {
+        let key=Key(position:source.position,beats:kind,after:0,advance:0)
+        if let value=deskStarts[key] {return value}
+        let start=DeskTiming.first(kind,source,guide)
+        deskStarts[key]=start
+        return start
+    }
+    func assess(_ timing:DeskTiming,_ b:VocalPhrases)->DeskTiming.Evidence {
+        timing.inspect(guide,b)
+    }
     func turn(_ source:RecordSide,_ kind:Int,_ beats:Int,pivot:MetricPivot?=nil)->Turn? {
         let after=EnvelopeTiming.voiceOut(kind,beats:Double(beats),pivotStart:pivot?.start)
         let advance=kind==PitchArrange.style ? 0.85:0.65
@@ -154,7 +167,13 @@ private final class PickPhrasing {
 private struct PickFit {
     let a:RecordSide,b:RecordSide,match:DeckMatch,looping:Bool,bias:[Double]
     var phrasing:PickPhrasing?
+    var sourceControls:(shift:Int,locked:Bool)?
     typealias Offer=(Int,Double,String,Double?)->Void
+    private struct Placement {
+        let start:Double,hit:Double,bars:Int
+        var part:EditTiming.Part?
+    }
+    private typealias TimedOffer=(Int,Double,String,Double?,Placement?)->Void
     var ratio:Double {b.track.bpm>0 ? a.track.bpm*a.speed/b.track.bpm:0}
     var harmonic:Bool {match.synced && match.compatible}
 
@@ -172,25 +191,64 @@ private struct PickFit {
         }
         if let forecast {base+=clamp(forecast.quality,-1.7,0.85)}
         var result=[Pick]()
+        let timing=phrasing ?? PickPhrasing(a)
+        let right=VocalPhrases(b,b.words)
+        let left=looping ? Double.infinity:a.length-a.position
+        let bridge=known && a.bassMap?.stereoReady==true && b.bassMap?.stereoReady==true &&
+            a.stem != nil && b.stem != nil && TempoArc(1/ratio) != nil && left>19*a.beat+0.7*a.speed
         let pulse=known ? String(format:"%+.1f BPM",t.bpm-a.track.bpm*a.speed):"Free timing"
         let key=match.shift==0 ? (t.tags?.key ?? ""):String(format:"Key sync %+d",match.shift)
-        let offer:Offer={kind,value,reason,at in
+        let admit:TimedOffer={kind,value,reason,at,seed in
             guard self.bias.indices.contains(kind),!self.looping || !renderedMove(kind) else{return}
+            var cue:PickCue?
+            var mark=at
+            if renderedMove(kind),full,known,let at {
+                let a=self.a
+                var b=self.b
+                if kind==25,self.sourceControls != nil {b.speed=1}
+                let placement:Placement
+                if let seed {placement=seed}
+                else {
+                    let bars=bridge && [19,25].contains(kind) ? TempoArc.bars:editBars(kind)
+                    let pivot=kind==19 ? MetricPivot(self.ratio):nil
+                    guard let turn=timing.turn(a,kind,bars*4,pivot:pivot) else{return}
+                    placement=Placement(start:turn.start,hit:at,bars:bars)
+                }
+                guard let move=EditTiming(kind,a,b,start:placement.start,hit:placement.hit,bars:placement.bars,
+                          shift:kind==25 ? 0:self.match.shift,part:placement.part),move.clear(timing.guide,right) else{return}
+                if let forecast,let controls=self.sourceControls {
+                    cue=PickCue(from:a.track.key,to:t.key,at:forecast.at,style:kind,
+                        tempo:a.speed,grid:a.grid,shift:controls.shift,locked:controls.locked,edit:move)
+                }
+            }else if !renderedMove(kind),!self.looping,full,known {
+                var receiver=self.b
+                // Echo and Cut leave the receiving pitch fader untouched.
+                if DeskTiming.lead(kind)==0,self.sourceControls != nil {receiver.speed=1}
+                let first=timing.desk(self.a,kind)
+                guard let move=DeskTiming(kind,self.a,receiver,start:first,pivot:at,
+                      synchronized:self.match.synced),move.until+4*receiver.beat<=receiver.length,
+                      timing.assess(move,right).clean else{return}
+                mark=move.pivot
+                if let forecast,let controls=self.sourceControls {
+                    cue=PickCue(from:self.a.track.key,to:t.key,at:forecast.at,style:kind,
+                        tempo:self.a.speed,grid:self.a.grid,shift:controls.shift,locked:controls.locked,desk:move)
+                }
+            }
             var why=reason
-            if let at {why+=" "+timeString(at)}
+            if let mark {why+=" "+timeString(mark)}
             let forecastReason=at==entryHint && at != nil ? forecast?.reason:nil
             if let note=forecastReason {why+="   /   "+note}
             why+="   /   "+pulse
             if self.harmonic && ![1,2,25].contains(kind) {why+="   /   "+key}
             if favorite {why+="   /   ★"}
-            let choice=Pick(track:t,style:kind,why:why,score:base+value+self.bias[kind],link:nil,forecastReason:forecastReason)
+            let choice=Pick(track:t,style:kind,why:why,score:base+value+self.bias[kind],link:nil,cue:cue,forecastReason:forecastReason)
             // Multiple musical windows can qualify the same control. Keep
             // the strongest reason, with a single menu action for that move.
             if let existing=result.firstIndex(where:{$0.style==kind}) {
                 if choice.score>result[existing].score {result[existing]=choice}
             }else{result.append(choice)}
         }
-        let left=looping ? Double.infinity:a.length-a.position
+        let offer:Offer={admit($0,$1,$2,$3,nil)}
         if left>2*a.beat && (!full || !known || a.map==nil || b.map==nil) {
             offer(1,known ? 1.72:2.6,known ? "Short echo into the new beat":"Echo out without a beat lock",nil)
         }
@@ -212,8 +270,8 @@ private struct PickFit {
             offer(2,2.8+max(0,lift),"Clean break into a strong beat",entry)
         }
         guard !looping else{return result}
-        if harmonic && !shortOnly {desk(x,y,offer)}
-        let timing=phrasing ?? PickPhrasing(a),open = !b.cutsWord(entry)
+        if harmonic && !shortOnly {desk(x,y,timing,offer)}
+        let open = !b.cutsWord(entry)
         if energy>0.32,open {
             let room=b.voice(entry,2)<0.36
             if let echo=timing.turn(a,18,4),x.density(at:echo.start)>0.18 {
@@ -231,9 +289,7 @@ private struct PickFit {
         }
         // The live editor switches to a four-bar bridge only when it has
         // both drum tracks, a sufficient tempo gap and enough audio left.
-        let bridge=known && a.bassMap?.stereoReady==true && b.bassMap?.stereoReady==true &&
-            a.stem != nil && b.stem != nil && TempoArc(1/ratio) != nil && left>19*a.beat+0.7*a.speed
-        let pulseEntry=open && !VocalPhrases(b,b.words).lyricEdge(entry).breaksLine
+        let pulseEntry=open && !right.lyricEdge(entry).breaksLine
         if bridge,pulseEntry,let l=a.bassMap,let r=b.bassMap {
             func score(_ turn:PickPhrasing.Turn)->Double {
                 // The dry vocal gives way to the isolated kit here. Ignore
@@ -311,72 +367,89 @@ private struct PickFit {
                                                 from:sourceCents,to:Double(match.shift)*100),
                                              preferred:entry,hints:b.hints,words:b.words,
                                              limit:min(b.length*0.60,b.length-35)) {
-                offer(PitchArrange.style,4.97+1.22*line.bar.quality,line.why,line.hit)
+                admit(PitchArrange.style,4.97+1.22*line.bar.quality,line.why,line.hit,
+                      Placement(start:pitch.start,hit:line.hit,bars:4,part:.pads(line.plan)))
             }
             if let end=timing.turn(a,4,16)?.end,let hit=b.entry(16),a.voice(end-16*a.beat,16)<0.3,
                b.voice(hit-16*b.beat,16)<0.3,min(x.density(at:end-16*a.beat,beats:16),
                y.density(at:hit-16*b.beat,beats:16))>0.43 {
                 offer(4,4.35,"Trade two clear drum phrases",hit)
             }
-            exchanges(x,y,offer)
+            exchanges(x,y,timing.guide,right,admit)
         }
-        if a.stem != nil {vocals(offer)}
-        if bass && match.synced {bassLoop(sourceCents,offer)}
+        if a.stem != nil {vocals(admit)}
+        if bass && match.synced {bassLoop(sourceCents,admit)}
         return result
     }
 
     // Live fader moves start B one or two bars before its selected cue.
     // Compare the same beats that would overlap, including the second half.
-    private func desk(_ x:PhraseMap,_ y:PhraseMap,_ offer:Offer) {
-        let down=a.grid+4*a.beat*(floor((a.position-a.grid)/(4*a.beat))+1)
+    private func desk(_ x:PhraseMap,_ y:PhraseMap,_ timing:PickPhrasing,_ offer:Offer) {
         for half in [4,8] {
             let count=2*half
-            guard down+Double(count)*a.beat<a.length,let pivot=b.entry(half) else{continue}
-            let start=pivot-Double(half)*b.beat
-            guard start>=0,pivot+Double(half)*b.beat<b.length else{continue}
-            let first=x.density(at:down,beats:half),last=y.density(at:pivot,beats:half)
-            guard min(first,last)>0.38,!b.cutsWord(start) else{continue}
-            let va=a.voice(down,count),vb=b.voice(start,count)
-            var clash=0,holes=0
-            for beat in 0..<count {
-                let left=down+Double(beat)*a.beat,right=start+Double(beat)*b.beat
-                if a.voice(left,1)>0.35 && b.voice(right,1)>0.35 {clash+=1}
-                if max(x.density(at:left,beats:1),y.density(at:right,beats:1))<0.26 {holes+=1}
-            }
-            guard holes<=1,clash==0 else{continue}
-            let kick=min(x.bass(at:down,beats:half),y.bass(at:pivot,beats:half))
-            let rise=last-y.density(at:start,beats:half)
-            if half==8 {
-                if kick>0.47 {offer(10,4.12+min(0.48,kick*0.45),"Exchange lows across four bars",pivot)}
-                if max(va,vb)>0.35 && min(va,vb)<0.32 {
-                    offer(14,4.64,"Carve space for the lead vocal",pivot)
+            guard let desired=b.entry(half) else{continue}
+            for kind in (half==4 ? [0,11,12,13,15]:[10,14]) {
+                let down=timing.desk(a,kind)
+                guard let move=DeskTiming(kind,a,b,start:down,pivot:desired,synchronized:true) else{continue}
+                let first=x.density(at:down,beats:half),last=y.density(at:move.pivot,beats:half)
+                guard min(first,last)>0.38 else{continue}
+                let va=a.voice(down,count),vb=b.voice(move.entry,count)
+                let kick=min(x.bass(at:down,beats:half),y.bass(at:move.pivot,beats:half))
+                let rise=last-y.density(at:move.entry,beats:half)
+                switch kind {
+                case 0 where max(va,vb)<0.26 && abs(first-last)<0.19:
+                    offer(0,3.96,"Even level across eight clear beats",desired)
+                case 10 where kick>0.47:
+                    offer(10,4.12+min(0.48,kick*0.45),"Exchange lows across four bars",desired)
+                case 11 where vb<0.24 && kick>0.33:
+                    offer(11,3.96,"Delay tail over a clean backing",desired)
+                case 12 where kick>0.50 && max(va,vb)<0.25:
+                    offer(12,4.16,"Alternate two drum patterns",desired)
+                case 13 where rise>0.22 && va<0.27:
+                    offer(13,4.24+min(0.46,rise),"Pull back before the rise",desired)
+                case 14 where max(va,vb)>0.35 && min(va,vb)<0.32:
+                    offer(14,4.64,"Carve space for the lead vocal",desired)
+                case 15 where abs(first-last)>0.12 || rise>0.13:
+                    offer(15,4.03,"Filter across the energy change",desired)
+                default:break
                 }
-            } else {
-                if max(va,vb)<0.26 && abs(first-last)<0.19 {
-                    offer(0,3.96,"Even level across eight clear beats",pivot)
-                }
-                if vb<0.24 && kick>0.33 {offer(11,3.96,"Delay tail over a clean backing",pivot)}
-                if kick>0.50 && max(va,vb)<0.25 {offer(12,4.16,"Alternate two drum patterns",pivot)}
-                if rise>0.22 && va<0.27 {offer(13,4.24+min(0.46,rise),"Pull back before the rise",pivot)}
-                if abs(first-last)>0.12 || rise>0.13 {offer(15,4.03,"Filter across the energy change",pivot)}
             }
         }
     }
 
-    private func exchanges(_ x:PhraseMap,_ y:PhraseMap,_ offer:Offer) {
+    private func exchanges(_ x:PhraseMap,_ y:PhraseMap,_ left:VocalPhrases,_ right:VocalPhrases,_ admit:TimedOffer) {
         guard a.voiceKnown || b.voiceKnown else{return}
+        func offer(_ kind:Int,_ value:Double,_ why:String,_ p:PairPlan) {
+            let beats=4*p.bars
+            let start=p.exit-Double(beats)*a.beat
+            var landing=p.hit
+            var part:EditTiming.Part?
+            if splitMove(kind) {
+                let preferred=StemPhrasing(kind).voiceTurn
+                let t=StemPhrasing.singer(a,b,left:p.outgoingSwitch,right:p.incomingSwitch,
+                                            preferred:preferred,lyrics:(left,right))
+                part = .singer(t)
+            }else if [3,17,23].contains(kind),
+                    !b.hints.saved.contains(where:{abs($0-p.incomingSwitch)<0.16*b.beat}),
+                    let gap=BassPickup(a,start:start,beats:beats),
+                    let next=gap.landing(b,hit:p.hit,beats:beats,voice:right,limit:b.length-4*b.beat-0.18) {
+                landing=next
+            }
+            let at=landing-Double(beats/2)*b.beat
+            admit(kind,value,why,at,Placement(start:start,hit:landing,bars:p.bars,part:part))
+        }
         let plans=PairPlan.alternatives(a,b,voiceA:a.words,voiceB:b.words,hints:b.hints)
         for item in PairPlan.parts(a,b,voiceA:a.words,voiceB:b.words,preferredExit:nil,limit:b.length,hints:b.hints) {
-            offer(item.kind,item.quality,item.reason,item.plan.incomingSwitch)
+            offer(item.kind,item.quality,item.reason,item.plan)
         }
         if let p=plans[3],p.clash<=0.55,!a.cutsWord(p.outgoingSwitch),!b.cutsWord(p.incomingSwitch) {
             let level=min(x.bass(at:p.outgoingSwitch-4*a.beat),y.bass(at:p.incomingSwitch))
             if level>0.38 {
-                offer(3,4.64+min(0.64,level*0.58)-p.clash,"\(p.bars) bars, kick handoff at",p.incomingSwitch)
+                offer(3,4.64+min(0.64,level*0.58)-p.clash,"\(p.bars) bars, kick handoff at",p)
             }
         }
         if let p=plans[23],p.clash<0.01,p.score>0.8,a.voiceKnown,b.voiceKnown {
-            offer(23,p.bars>=16 ? 5.14:4.70,"\(p.bars) bars without competing leads",p.incomingSwitch)
+            offer(23,p.bars>=16 ? 5.14:4.70,"\(p.bars) bars without competing leads",p)
         }
         if let p=plans[17],p.clash<0.65 {
             let at=p.incomingSwitch
@@ -385,26 +458,26 @@ private struct PickFit {
             let drums=a.voice(p.outgoingSwitch-8*a.beat,16)<0.26 && b.voice(at-8*b.beat,16)<0.26
             let hats=b.drums(at-8*b.beat,8)?.tops ?? 0
             if buildup>0.32 && hats>0.33 && (past<0.62 || drums) {
-                offer(17,4.22+0.4*hats+0.42*max(0,new-past)-p.clash,"Bring in tops before the kick",at)
+                offer(17,4.22+0.4*hats+0.42*max(0,new-past)-p.clash,"Bring in tops before the kick",p)
             }
         }
         if let p=plans[21],p.clash==0,
            a.voice(p.outgoingSwitch-8*a.beat,16)<0.26,b.voice(p.incomingSwitch-8*b.beat,16)<0.26,
            y.density(at:p.incomingSwitch-8*b.beat,beats:8)>0.5 {
-            offer(21,4.68,"Punch between two instrumental bars",p.incomingSwitch)
+            offer(21,4.68,"Punch between two instrumental bars",p)
         }
         if let p=plans[22],p.clash<0.65 {
             let at=p.incomingSwitch,new=y.bass(at:at),past=y.bass(at:at-4*b.beat)
             if new>0.60 && new-past>0.19 {
-                offer(22,4.75+min(0.54,new-past),"Open filters into the bass return",at)
+                offer(22,4.75+min(0.54,new-past),"Open filters into the bass return",p)
             }
         }
         if let drops=plans[20],drops.clash==0,a.voiceKnown,b.voiceKnown {
-            offer(20,5.65,"Two aligned drops, one bassline",drops.incomingSwitch)
+            offer(20,5.65,"Two aligned drops, one bassline",drops)
         }
     }
 
-    private func vocals(_ offer:Offer) {
+    private func vocals(_ admit:TimedOffer) {
         for kind in [28,29,30,31] {
             guard kind==30 || (harmonic && b.stem != nil) else{continue}
             let first=a.position+Double(editBars(kind)*4)*a.beat+0.78*a.speed
@@ -412,6 +485,10 @@ private struct PickFit {
             guard first<=last,let p=VocalPlan.choose(kind,a,b,exits:first...last,preferred:first,
                 limit:b.length,hints:b.hints,wordsA:a.words,wordsB:b.words) else{continue}
             let bonus=0.62*clamp(p.score/4)
+            func offer(_ k:Int,_ score:Double,_ why:String,_ hit:Double) {
+                let bars=editBars(k)
+                admit(k,score,why,hit,Placement(start:p.exit-Double(4*bars)*a.beat,hit:hit,bars:bars))
+            }
             switch kind {
             case 28:offer(28,4.68+bonus,"Keep the lead over the new drums",p.hit)
             case 29:offer(29,4.48+bonus,"Tease the isolated hook at",p.hit)
@@ -435,10 +512,11 @@ private struct PickFit {
         guard a.voice(plan.start,beats)<=0.30,b.voice(entry,beats)<=0.35 else{return nil}
         return plan
     }
-    private func bassLoop(_ cents:Double,_ offer:Offer) {
+    private func bassLoop(_ cents:Double,_ offer:TimedOffer) {
         guard let plan=groove(cents) else{return}
         let entry=plan.hit-Double(plan.match.period)*b.beat
-        offer(16,4.65+plan.match.confidence,"\(BassPlan.bars) bars • "+plan.match.description+"   /   in",entry)
+        offer(16,4.65+plan.match.confidence,"\(BassPlan.bars) bars • "+plan.match.description+"   /   in",entry,
+              Placement(start:plan.start,hit:plan.hit,bars:BassPlan.bars,part:.groove(plan.match)))
     }
 }
 
@@ -532,13 +610,13 @@ private struct PickSearch {
             let entry=full && b.known && b.map != nil
                 ? (b.entry(0) ?? b.map?.entry(near:b.position,leadBeats:0) ?? b.position):b.position
             let windows=ahead.ranked(b,words:b.words,at:entry)
-            var launch=windows.first?.at
+            let launch=windows.first?.at
             func source(_ at:Double?)->RecordSide {
                 RecordSide(track:a.track,position:at ?? a.position,speed:a.speed,length:a.length,grid:a.grid,
                            frames:a.frames,map:a.map,words:a.words,hints:a.hints,heardFrom:a.heardFrom)
             }
             let future=source(launch)
-            let fit=PickFit(a:future,b:b,match:match,looping:looping,bias:biases,phrasing:phrasing)
+            let fit=PickFit(a:future,b:b,match:match,looping:looping,bias:biases,phrasing:phrasing,sourceControls:(shift,locked))
             let cents=locked ? Double(shift)*100:1200*log2(a.speed)
             var choices=fit.moves(favorite:target.favorite,full:full,bass:bassIDs.contains(t.index),
                                   sourceCents:cents,entryHint:entry,forecast:windows.first)
@@ -548,13 +626,24 @@ private struct PickSearch {
                 let base=choices.map(\.score).max() ?? (target.familiar ? 8:4)
                 let reason=cue.detail+"   /   "+timeString(plan.incomingSwitch)
                 choices.removeAll{$0.style==cue.style}
-                choices.append(Pick(track:t,style:cue.style,why:reason,score:base+2.5+0.23*plan.score,link:nil,routine:cue))
+                let beats=Double(4*plan.bars)
+                let timing=PickCue.Named(start:plan.exit-beats*a.beat,end:plan.exit,entry:plan.hit-beats*b.beat,
+                    hit:plan.hit,outBeat:plan.outgoingSwitch,inBeat:plan.incomingSwitch)
+                let exact=launch.map{PickCue(from:a.track.key,to:t.key,at:$0,style:cue.style,
+                                           tempo:a.speed,grid:a.grid,shift:shift,locked:locked,named:timing)}
+                choices.append(Pick(track:t,style:cue.style,why:reason,score:base+2.5+0.23*plan.score,link:nil,routine:cue,cue:exact))
             }
-            // A clean start can still leave the *end* of the move in a
-            // verse. If this yields only echoes or no move at all, test a
-            // few different bars. Never repeat the stem, riff or pair scans.
-            if full,let first=launch,choices.allSatisfy({$0.routine==nil && ($0.style==1 || $0.style==18)}) {
-                var high=choices.map(\.score).max() ?? -Double.infinity
+            // Each option keeps its own timing. A more promising fill in
+            // the next phrase must not discard a perfectly usable handoff
+            // from this phrase. Limit additional work to simple edits.
+            if full,let first=launch,choices.count<4,!choices.contains(where:{$0.routine != nil}) {
+                func merge(_ alternatives:[Pick]) {
+                    for p in alternatives where p.cue != nil {
+                        if let j=choices.firstIndex(where:{$0.style==p.style}) {
+                            if p.score>choices[j].score+0.12 {choices[j]=p}
+                        }else{choices.append(p)}
+                    }
+                }
                 let other=windows.dropFirst().filter{abs($0.at-first)>=3.5*a.beat}
                 let rhythm=other.sorted {
                     let left=room[$0.at,default:0]+$0.quality
@@ -565,13 +654,57 @@ private struct PickSearch {
                 // with real kit space. Deduplicate equal starts.
                 var seen=Set<Double>()
                 for next in other.prefix(1)+rhythm.prefix(3) where seen.insert(next.at).inserted {
-                    if seen.count>3 {break}
+                    if seen.count>3 || choices.count>=5 {break}
                     if cancelled() {return []}
-                    let fallback=PickFit(a:source(next.at),b:b,match:match,looping:false,bias:biases,phrasing:phrasing)
+                    let fallback=PickFit(a:source(next.at),b:b,match:match,looping:false,bias:biases,phrasing:phrasing,sourceControls:(shift,locked))
                     let candidate=fallback.moves(favorite:target.favorite,full:true,bass:false,sourceCents:cents,
                                                  entryHint:entry,forecast:next,shortOnly:true)
-                    if let score=candidate.map(\.score).max(),score>high+0.12 {
-                        choices=candidate;launch=next.at;high=score
+                    merge(candidate)
+                }
+                // A dense verse can leave only one usable breath. Back up
+                // two or four bars to give the old singer the full lead-in.
+                // The timing proof is the effective release of each edit,
+                // not the arbitrary instant that starts the search.
+                if choices.isEmpty {
+                    for window in windows.prefix(2) {
+                        if cancelled() {return []}
+                        for bars in [2,4] {
+                            let earlier=window.at-Double(4*bars)*a.beat
+                            guard earlier>a.position+5*a.speed else{continue}
+                            let before=HandoffForecast.Match(at:earlier,quality:min(0,window.quality),reason:nil)
+                            let fallback=PickFit(a:source(earlier),b:b,match:match,looping:false,
+                                bias:biases,phrasing:phrasing,sourceControls:(shift,locked))
+                            let proposed=fallback.moves(favorite:target.favorite,full:true,bass:false,
+                                sourceCents:cents,entryHint:entry,forecast:before,shortOnly:true)
+                            merge(proposed.filter{p in
+                                guard let edit=p.cue?.edit else{return false}
+                                return abs(edit.release-window.at-max(a.beat,0.85*a.speed))<a.beat
+                            })
+                            if !choices.isEmpty {break}
+                        }
+                        if !choices.isEmpty {break}
+                    }
+                }
+            }
+            // A very short breath may be too late for a conventional delay.
+            // Preserve the whole line, then reply on B's own offbeats.
+            if full,!looping,a.stem != nil,b.stem != nil,!windows.isEmpty,
+               !choices.contains(where:{$0.routine != nil}),
+               choices.count<=3 || direction==2 {
+                let right=VocalPhrases(b,b.words)
+                let exits=windows.prefix(5).map{$0.at+max(a.beat,0.85*a.speed)}
+                if let echo=WordEcho.find(a,b,left:guide,right:right,exits:exits,preferred:entry,hints:b.hints),
+                   let move=EditTiming(30,a,b,start:echo.tail.exit-8*a.beat,hit:echo.hit,bars:2,
+                                       shift:match.shift,part:.echo(echo)) {
+                    let base=choices.map(\.score).max() ?? (target.familiar ? 8:4)
+                    let cue=PickCue(from:a.track.key,to:t.key,at:move.start-QueuedMix.scheduleLead*a.speed,
+                                    style:30,tempo:a.speed,grid:a.grid,shift:shift,locked:locked,edit:move)
+                    let reason="Last word • \(echo.taps.count) replies over drums at "+timeString(echo.hit)
+                    let contrast=choices.isEmpty ? 0.24:direction==2 ? -0.55:-1.10
+                    let score=base+contrast+biases[30]
+                    if !choices.contains(where:{$0.style==30 && $0.score>=score}) {
+                        choices.removeAll{$0.style==30}
+                        choices.append(Pick(track:t,style:30,why:reason,score:score,link:nil,cue:cue))
                     }
                 }
             }
@@ -589,8 +722,8 @@ private struct PickSearch {
                 bestLink=Pick(track:t,style:9,why:reason,score:score,link:link)
             }
             if let launch,!choices.isEmpty {
-                ahead.reserve(launch)
-                for j in choices.indices {
+                ahead.reserve(choices.max{$0.score<$1.score}?.cue?.at ?? launch)
+                for j in choices.indices where choices[j].cue==nil {
                     choices[j].cue=PickCue(from:a.track.key,to:b.track.key,at:launch,style:choices[j].style,
                                            tempo:a.speed,grid:a.grid,shift:shift,locked:locked)
                 }
@@ -601,8 +734,11 @@ private struct PickSearch {
             if allowParts,!looping,shift==0,let route=AlbumRoute.match(a.track,t),
                let point=route.cue(a,target.side(speed:1)),point.prepareAt>a.position {
                 let base=choices.map(\.score).max() ?? (target.familiar ? 8:4)
+                let first=route == .holi ? max(0,point.hit-(point.exit-point.start)):point.hit
+                let named=PickCue.Named(start:point.start,end:point.exit,entry:first,hit:point.hit,
+                                        outBeat:point.start+4*a.beat,inBeat:point.hit)
                 let cue=PickCue(from:a.track.key,to:t.key,at:point.prepareAt,style:route.style,
-                                tempo:a.speed,grid:a.grid,shift:shift,locked:locked,album:route)
+                                tempo:a.speed,grid:a.grid,shift:shift,locked:locked,album:route,named:named)
                 let reason=route.detail+"   /   "+timeString(point.hit)
                 choices.removeAll{$0.style==route.style}
                 choices.append(Pick(track:t,style:route.style,why:reason,
@@ -647,6 +783,11 @@ extension Booth {
         if !loading.isEmpty {return "LOADING"}
         if preview != nil {return "CUE HELD"}
         return nil
+    }
+    func autoChoice(_ run:AutoRun,side:Int,keys:Set<String>,window:AutoWindow?)->Pick? {
+        let d=decks[side]
+        return run.best(shortlist.rows.filter{keys.contains($0.track.key)},starred:starred,
+            recent:recentMoves,window:window,alternatives:pickWorker.choices,now:d.position,beat:d.beat)
     }
     func visiblePicks()->[Pick] {
         guard decks.count==2,let source=decks[programSide].track,
@@ -843,7 +984,7 @@ extension Booth {
         let title="Load "+(target==1 ? "B":"A")+" with…"
         let moves=NSMenu(title:title)
         for move in [primary]+alternatives {
-            let name=move.arrangementTitle ?? moveNames[move.style]
+            let name=move.technique
             let summary=move.why.components(separatedBy:"   /   ").first ?? ""
             let label=summary.isEmpty ? name:name+"     ·     "+summary
             let item=moves.addItem(withTitle:label,action:#selector(selectPickMove(_:)),keyEquivalent:"")
@@ -1061,7 +1202,7 @@ extension Booth {
             throw BuildFailure("Missing iPad shortlist")
         }
         try check(list.map(\.track)==top && list.map(\.style)==picks.map(\.style)
-                    && list.map(\.at)==picks.map{$0.expires(beat:a.beat)},"iPad changed order, move or timing")
+                    && list.map(\.at)==picks.map{$0.displayTime(beat:a.beat)},"iPad changed order, move or timing")
         try check(pad.snapshot(self,after:header).suggestions==nil,"Resending all rows on meter frames")
         let loadFirst = PadCommand(action:"pickLoad",deck:1,value:0,shelf:header,
                                   pickTrack:first.track,pickStyle:first.style,pickTime:first.at)
@@ -1374,6 +1515,13 @@ extension PlanningCheck {
         let timing=PickPhrasing(a)
         for w in windows.prefix(12) {
             let row=playing.side(speed:1,at:w.at)
+            let seam=w.at+max(0.85,a.beat)
+            let edge=guide.lyricEdge(seam)
+            let beat=(seam-a.grid)/a.beat
+            let close=a.words.filter{$0.end<=seam+0.02 && $0.end>seam-2*a.beat && $0.confidence>0.44}
+            let voice=a.stem?.voiced(seam-a.beat,seam) ?? 0
+            print("Line end",String(format:"%.3f at beat %.2f, lead %.2f, rest %.3f/%.3f",seam,beat,voice,edge.pre,edge.post),
+                  close.suffix(3).map{String(format:"%.3f…%.3f",$0.start,$0.end)}.joined(separator:" "))
             let turns=[(18,4),(7,4),(26,4),(5,8),(6,8),(8,8),(27,8),(25,16)].compactMap { kind,count -> String? in
                 guard let turn=timing.turn(row,kind,count) else{return nil}
                 let v=row.voice(turn.release-0.2*row.beat,1)
@@ -1384,7 +1532,8 @@ extension PlanningCheck {
         let begin=ProcessInfo.processInfo.systemUptime
         let results=search.rank(full:true,cancelled:{false})
         let took=ProcessInfo.processInfo.systemUptime-begin
-        var errors=0,comparisons=0,qualified=0
+        var errors=0,comparisons=0,qualified=0,deskCount=0
+        var deskKinds=Set<Int>(),editKinds=Set<Int>(),editCount=0,verifiedPads=0
         for group in results {
             guard let top=group.first else{continue}
             // Verify that batching the six overlap styles gives precisely
@@ -1404,10 +1553,40 @@ extension PlanningCheck {
             }
             for p in group {
                 if !p.available(at:now,beat:a.beat) || !p.score.isFinite {errors+=1}
-                if let cue=p.cue,cue.album==nil,guide.seam(cue.at+max(a.beat,0.85)).midLine {errors+=1}
+                if let cue=p.cue,cue.album==nil,cue.edit==nil,guide.seam(cue.at+max(a.beat,0.85)).midLine {errors+=1}
+                if let cue=p.cue,!renderedMove(p.style) {
+                    guard let move=cue.desk,let t=sides.first(where:{$0.track.index==p.track.index}) else{
+                        errors+=1;continue
+                    }
+                    let rate=DeskTiming.lead(p.style)==0 ? 1:match.rate
+                    let from=playing.side(speed:1,at:cue.at),to=t.side(speed:rate)
+                    let first=DeskTiming.first(p.style,from,guide)
+                    if !move.fits(from,to,style:p.style) || abs(move.start-first)>0.00001 ||
+                       !move.inspect(guide,VocalPhrases(to,t.words)).clean {errors+=1}
+                    deskKinds.insert(p.style);deskCount+=1
+                }
+                if let cue=p.cue,renderedMove(p.style),p.arrangementTitle==nil {
+                    guard let move=cue.edit,let t=sides.first(where:{$0.track.index==p.track.index}) else{
+                        errors+=1;continue
+                    }
+                    let from=playing.side(speed:1,at:cue.at)
+                    let to=t.side(speed:p.style==25 ? 1:match.rate)
+                    if !move.fits(from,to,style:p.style,shift:p.style==25 ? 0:match.shift) ||
+                        !move.clear(guide,VocalPhrases(to,t.words)) {errors+=1}
+                    if case .pads(let pads)=move.part {
+                        let cues=PitchArrange.source(from,start:move.start,part:to.pitchPart,
+                            from:0,to:Double(match.shift)*100)
+                        if let lead=to.stem?.lead,
+                           let check=cues.match(lead,at:move.hit,beat:to.beat,bars:move.bars,fixed:true,automatic:true),
+                           check.taps==pads.taps,check.cue==pads.cue,check.ratios==pads.ratios {
+                            verifiedPads+=1
+                        }else{errors+=1}
+                    }
+                    editKinds.insert(p.style);editCount+=1
+                }
             }
             let when=top.expires(beat:a.beat).map{String(format:"%.2fs", $0-now)} ?? "manual"
-            let moves=group.prefix(3).map{$0.arrangementTitle ?? moveNames[$0.style]}.joined(separator:", ")
+            let moves=group.prefix(3).map(\.technique).joined(separator:", ")
             print("Track \(top.track.index+1)",when,moves,"•",top.shortReason)
         }
         var page=Shortlist()
@@ -1415,11 +1594,38 @@ extension PlanningCheck {
         page.refresh(options,playing:a.track,starred:[])
         let visible=page.rows
         let lineup=visible.map{row in
-            let title=row.arrangementTitle ?? moveNames[row.style]
+            let title=row.technique
             return "\(row.track.index+1) "+title
         }
         if Set(visible.map{$0.track.song.record}).count != visible.count {errors+=1}
         if !visible.allSatisfy({row in options[row.track.index]?.contains{Shortlist.sameMove(row,$0)}==true}) {errors+=1}
+        // Model a DJ turning on Full Auto at the requested source time.
+        // Run the same ranking and pace gates without loading either deck.
+        let replay=AutoRun()
+        replay.began(a.track,at:0,position:now)
+        let goal=SetPace(0).ideal(a.track,length:a.length,phase:1.0/12.0)
+        for pace in AutoPace.allCases {
+            let window=AutoWindow(pace,entry:now,side:a,ideal:goal,drop:playing.hints.drop)
+            guard let chosen=replay.best(visible,starred:[],recent:[],window:window,
+                    alternatives:options,now:now,beat:a.beat) else{continue}
+            if !visible.contains(where:{$0.track.key==chosen.track.key}) ||
+               !chosen.available(at:now,beat:a.beat) ||
+               options[chosen.track.index]?.contains(where:{Shortlist.sameMove(chosen,$0)}) != true {errors+=1}
+            let kept=window?.score(chosen.cue,now:now) != nil
+            print("Auto",pace.label,kept ? "reuse":"search","track",chosen.track.index+1,chosen.technique)
+        }
+        for p in visible {
+            let track=p.track.index+1
+            if let m=p.cue?.edit {
+                print("Mix",track,moveNames[p.style],String(format:"A %.3f, release %.3f, B %.3f, entry %.3f, hit %.3f",
+                                                            m.start,m.release,m.entry,m.entrance,m.hit))
+            }else if let m=p.cue?.desk {
+                print("Mix",track,moveNames[p.style],String(format:"A %.3f, release %.3f, B %.3f, entry %.3f, pivot %.3f",
+                                                            m.start,m.release,m.entry,m.entrance,m.pivot))
+            }
+        }
+        print("Edits:",editCount,"placements,",verifiedPads,"pad phrases,",editKinds.sorted().map{moveNames[$0]}.joined(separator:", "))
+        print("Desk:",deskCount,"placements,",deskKinds.sorted().map{moveNames[$0]}.joined(separator:", "))
         print("Page:",lineup.joined(separator:" | "))
         print("Checked",comparisons,"individual overlap plans,",qualified,"qualified")
         print(results.count,"of",sides.count-1,"with picks,",errors,"invalid forecasts,",

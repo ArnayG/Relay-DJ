@@ -5,6 +5,7 @@ struct Strip {
     var eq:MixerFrame.Knobs,level:Double
     var echo:Float
     var originalEQ:MixerFrame.Knobs?,originalLevel=1.0,originalEcho:Float=0,reset=0.0
+    init(neutral level:Double){eq = .zero;self.level=level;echo=0}
     init(_ d:Deck){eq=MixerFrame.Knobs(d.knobs);level=d.volume;echo=d.echo.wetDryMix}
     mutating func returning(to baseline:Strip,progress:Double) {
         originalEQ=baseline.eq;originalLevel=baseline.level;originalEcho=baseline.echo;reset=progress

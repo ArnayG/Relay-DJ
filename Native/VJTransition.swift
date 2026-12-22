@@ -28,7 +28,7 @@ extension Stage {
             let latency=clamp(b.decks[to].player.outputPresentationLatency,0,1.5)
             if let e=b.decks[to].edit {
                 beats=e.beats
-                p=max(0,b.decks[to].renderPosition-latency*e.b.speed)/(e.beats*e.unit)
+                p=b.decks[to].heardElapsed/(e.beats*e.unit)
             } else if kind==1 || kind==2 {
                 // The decks swap in 45 ms. Keep an echo afterimage for the tail.
                 tail=kind==1 ? beat*1.55:0.18

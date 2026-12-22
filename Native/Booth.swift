@@ -69,12 +69,17 @@ class Booth:NSView {
     var mashup:Mashup?
     var later:QueuedMix?
     var searchingLater=false,laterToken=0,paceRevision=0
-    var auto:(at:Double,len:Double,from:Double,to:Int,kind:Int)?
+    var scheduledMarks:[MixMark?]?
+    var auto:(at:Double,len:Double,from:Double,to:Int,kind:Int)? {
+        didSet {if auto==nil {scheduledMarks=nil}}
+    }
     let audition=Audition()
     var generated:DeskPlan?
     var lyricSlide:LyricSlide?
-    var appliedLyricOffsets=[Int:Double]()
+    var appliedLyricClocks=[Int:LyricClock]()
     var lyricOffsets=UserDefaults.standard.dictionary(forKey:"booth.lyricOffsets") as? [String:Double] ?? [:]
+    var lyricDrifts=UserDefaults.standard.dictionary(forKey:"booth.lyricDrifts") as? [String:Double] ?? [:]
+    var lyricPins=UserDefaults.standard.dictionary(forKey:"booth.lyricPins") as? [String:Double] ?? [:]
     var captions=[Int:[Caption]]()
     var stagePassages=[Int:[Caption]](),romanPassages=[Int:[Caption]]()
     var romanCaptions=[Int:[Caption]](),romanWords=[Int:[Word]]()
@@ -393,7 +398,7 @@ class Booth:NSView {
         stopListen();listening=false;lastHeard=nil;message=""
         loadedCue=nil;generated=nil;style=value;chosen=true;chosenPair=nil;pairRoutine=nil
     }
-    func launch(queuedDelay:Double?=nil){
+    func launch(queuedDelay:Double?=nil,placement:DeskTiming?=nil){
         if !isBusy && !performingSet && transportHeld {message="Release cue, roll or jog before mixing";return}
         driveMixerReturn(at:.infinity)
         clearLater()
@@ -406,6 +411,9 @@ class Booth:NSView {
             stopListen();d.toggle();active=i;return
         }
         let next=decks[1-i],match=DeckMatch(d,next)
+        if let placement,placement.kind != style || (placement.synced && !match.synced) {
+            message="The beat match changed • choose a new phrase";return
+        }
         if !chosen && customStems && AssistRoute.move(style).needsAll {
             style=match.synced ? 0:1
         }
@@ -413,21 +421,30 @@ class Booth:NSView {
         guard allowAssist(to:1-i,route:.move(style)),ready() else{return}
         stopListen()
         if renderedMove(style) {armRemix(i);return}
-        if liveBank {strips=decks.map(Strip.init);generated=deskPlan(i)}
         let unit=d.beat*(style==0 || style>=10 ? 4:1)
         let wait=d.track.bpm==0 ? 0:(unit-(d.position-d.grid).truncatingRemainder(dividingBy:unit))/Double(d.speed.rate)
         if style==1 {previousEcho=d.echo.wetDryMix}
         let len=DeskMotion.length(style,pulse:d.beat/Double(d.speed.rate))
         let left=d.loopStart==nil ? (d.duration-d.position)/Double(d.speed.rate):999
         var delay=min(queuedDelay ?? wait,max(0,left-len))
-        if queuedDelay==nil,d.loopStart==nil,!next.running,left>len+0.2,(d.stems.values.first ?? 1)>0.02 {
-            let side=SongSide(d),guide=VocalPhrases(side,transcripts[d.track.index] ?? [])
-            let now=side.position
-            let start=guide.desk(style,from:now,speed:side.speed,proposed:now+delay*side.speed)
-            delay=clamp((start-now)/side.speed,0,left-len)
+        var move=placement
+        if queuedDelay==nil,d.loopStart==nil,next.loopStart==nil,!next.running,left>len+0.2 {
+            var receiver=SongSide(next)
+            if DeskTiming.lead(style)>0 && match.synced {receiver.speed=match.rate}
+            let words=(d.stems.values.first ?? 1)>0.02 ? transcripts[d.track.index] ?? []:[]
+            let request=EditRequest(source:SongSide(d),incoming:receiver,style:style,match:match,
+                entries:CueLibrary.shared.hints(next.track),wordsA:words,wordsB:transcripts[next.track.index] ?? [],
+                manual:next.manualCue || abs(next.position-next.cue)>0.02)
+            move=request.deskTiming()
         }
+        if liveBank {strips=decks.map(Strip.init);generated=deskPlan(i,at:move)}
         let stageDesk=liveBank && !next.running
-        if (style==0 || liveBank) && match.synced {
+        if let move {
+            guard let scheduled=armDesk(move,to:1-i,match:match) else{
+                strips=[];generated=nil;return
+            }
+            delay=scheduled
+        }else if (style==0 || liveBank) && match.synced {
             guard let scheduled=armLivePhase(to:1-i,match:match,delay:delay,room:left-len,fixed:queuedDelay != nil || delay>wait+0.01) else{
                 strips=[];generated=nil;return
             }
@@ -584,7 +601,7 @@ class Booth:NSView {
     override func mouseDown(with e:NSEvent){
         window?.makeFirstResponder(self)
         down=convert(e.locationInWindow,from:nil);clicks=e.clickCount
-        if e.modifierFlags.contains(.option),beginLyricSlide(down,reset:clicks>=2) {return}
+        if e.modifierFlags.contains(.option),beginLyricSlide(down,reset:clicks>=2,stretch:e.modifierFlags.contains(.shift)) {return}
         if down.x>=0 && down.x<1400 && down.y>46 && down.y<libraryTop && !loading.isEmpty && ((loading.contains(0) && down.x<700) || (loading.contains(1) && down.x>=700)) {return}
         if let h=hits.last(where:{$0.0.contains(down)}) {
             pressRect=h.0;pressTime=clock;releaseTime=0

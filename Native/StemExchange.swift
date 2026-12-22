@@ -13,21 +13,16 @@ struct StemPhrasing {
     init(_ kind:Int){
         voiceTurn=kind==33 ? -4:kind==32 ? 4:0
     }
-    init(_ edit:Edit,lyrics:(VocalPhrases,VocalPhrases)?=nil){
-        self.init(edit.kind)
-        routine=edit.routine
-        if let routine {voiceTurn=routine.voice}
-        let a=edit.a,b=edit.b
-        let left=edit.start+edit.beats/2*a.beat,right=edit.hit-edit.beats/2*b.beat
-        guard let va=a.stem,let vb=b.stem else{return}
-        let preferred=voiceTurn
+    static func singer(_ a:ScoredSide,_ b:ScoredSide,left:Double,right:Double,
+                       preferred:Double,fixed:Bool=false,lyrics:(VocalPhrases,VocalPhrases)?)->Double {
+        guard let va=a.stem,let vb=b.stem else{return preferred}
+        var turn=preferred
         var best=Double.infinity
         // Allow a singer to finish the final syllable or come in on a pickup.
         // Prefer an empty seam on both isolated voices to a precise but
         // destructive switch on a word. Do not cut into the next phrase.
-        let guardSteps=routine==nil ? 16:4
-        if let turn=edit.singerTurn {voiceTurn=turn}
-        else {for step in -guardSteps...guardSteps {
+        let guardSteps=fixed ? 4:16
+        for step in -guardSteps...guardSteps {
             let at=preferred+Double(step)/8
             let x=left+at*a.beat,y=right+at*b.beat
             // Weight the lost half of each syllable separately. A singer
@@ -44,8 +39,19 @@ struct StemPhrasing {
                 if old.breaksLine {cost+=old.cut ? 6:3.5}
                 if new.breaksLine {cost+=new.cut ? 6:3.5}
             }
-            if cost<best {voiceTurn=at;best=cost}
-        }}
+            if cost<best {turn=at;best=cost}
+        }
+        return turn
+    }
+    init(_ edit:Edit,lyrics:(VocalPhrases,VocalPhrases)?=nil){
+        self.init(edit.kind)
+        routine=edit.routine
+        if let routine {voiceTurn=routine.voice}
+        let a=edit.a,b=edit.b
+        let left=edit.start+edit.beats/2*a.beat,right=edit.hit-edit.beats/2*b.beat
+        guard a.stem != nil,b.stem != nil else{return}
+        voiceTurn=edit.singerTurn ?? Self.singer(a,b,left:left,right:right,preferred:voiceTurn,
+            fixed:routine != nil,lyrics:lyrics)
         guard let graph=b.bassMap else{return}
         var early=0.0,late=0.0
         for j in 0..<8 {

@@ -254,7 +254,7 @@ final class PadHost:NSObject, MCNearbyServiceAdvertiserDelegate, MCSessionDelega
             state.pickPrompt = b.scoringPicks ? "Checking the next phrases…" : "No fresh matches in this selection."
         }
         if state.pickLock == nil, state.canQueue == true, let cue = b.upcoming {
-            state.pickArm = PadArm(track:b.decks[head.target].track.index,style:cue.style,at:cue.at)
+            state.pickArm = PadArm(track:b.decks[head.target].track.index,style:cue.style,at:cue.starts)
         }
         guard previous != head else { return }
         state.suggestions = b.picks.prefix(head.count).map { pick in
@@ -266,9 +266,9 @@ final class PadHost:NSObject, MCNearbyServiceAdvertiserDelegate, MCSessionDelega
             }
             return PadSuggestion(track:t.index,style:pick.style,title:label(t.title,120),
                 artist:label(t.genre,100),bpm:t.bpm>0 ? String(format:"%.1f",t.bpm) : "—",
-                key:label(t.tags?.key ?? "",14),move:label(pick.arrangementTitle ?? moveNames[pick.style],70),
+                key:label(t.tags?.key ?? "",14),move:label(pick.technique,70),
                 reason:label(pick.shortReason,160),
-                special:pick.arrangementTitle != nil,word:pick.link != nil,at:pick.expires(beat:b.decks[1-head.target].beat))
+                special:pick.arrangementTitle != nil,word:pick.link != nil,at:pick.displayTime(beat:b.decks[1-head.target].beat))
         }
     }
 
@@ -283,7 +283,7 @@ final class PadHost:NSObject, MCNearbyServiceAdvertiserDelegate, MCSessionDelega
             guard cmd.value >= 0, cmd.value < Double(head.count), cmd.value.rounded() == cmd.value else { return }
             let pick = b.picks[Int(cmd.value)],source=b.decks[1-head.target]
             guard cmd.pickTrack == pick.track.index, cmd.pickStyle == pick.style,
-                  cmd.pickTime == pick.expires(beat:source.beat),
+                  cmd.pickTime == pick.displayTime(beat:source.beat),
                   pick.available(at:source.position,beat:source.beat) else { return }
             // Row numbers on the Mac refer to visible rows after scrolling.
             // The absolute slot was checked above. Reuse every other load guard.
@@ -297,7 +297,7 @@ final class PadHost:NSObject, MCNearbyServiceAdvertiserDelegate, MCSessionDelega
         case "pickArm":
             guard let cue = b.upcoming, b.canQueue, cmd.queueToken == b.laterToken,
                   cmd.pickTrack == b.decks[head.target].track.index, cmd.pickStyle == b.style,
-                  cmd.pickTime == cue.at, cmd.value == 0 else { return }
+                  cmd.pickTime == cue.starts, cmd.value == 0 else { return }
             b.queueSuggestion(cue)
         default: return
         }
@@ -326,7 +326,7 @@ final class PadHost:NSObject, MCNearbyServiceAdvertiserDelegate, MCSessionDelega
         addSuggestions(&state,b,after:previous)
         if let a=b.auto {
             let now=b.clock,delay=max(0,a.at-now),into=b.decks[a.to]
-            let progress=into.edit.map{clamp(into.renderPosition/$0.duration)} ?? clamp((now-a.at)/a.len)
+            let progress=into.edit.map{clamp(into.heardElapsed/$0.duration)} ?? clamp((now-a.at)/a.len)
             state.timing=delay>0 ? .starts(delay):.remaining((1-progress)*a.len)
             let edit=b.exchange?.edit ?? into.edit
             let step=edit.map{AssistTiming.phase($0.step(progress),from:1-a.to)}

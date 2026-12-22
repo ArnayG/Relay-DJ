@@ -17,7 +17,7 @@ struct LeadNote:Equatable {
 
 /// For a given onset the pad and the incoming musician share a clock. In
 /// particular a 140 ms pickup is never stretched to a whole eighth note.
-struct LeadPhrase {
+struct LeadPhrase:Equatable {
     enum Part:String,CaseIterable {
         case keys="riff",bass="bass"
         var title:String {self == .keys ? "Synth / Piano Riff":"Bassline"}

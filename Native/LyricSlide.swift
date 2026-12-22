@@ -1,10 +1,55 @@
 import AppKit
 
+/// The independent clock of a lyric sheet. The offset moves the entire
+/// sheet. A small change of slope corrects drift without changing the deck,
+/// music video, grid, stem or any stored source timestamps.
+struct LyricClock:Equatable {
+    let offset,drift:Double
+    static let flat=Self()
+    init(_ offset:Double=0,_ drift:Double=0){
+        self.offset=offset.isFinite ? clamp(offset,-30,30):0
+        self.drift=drift.isFinite ? clamp(drift,-0.05,0.05):0
+    }
+    private init(delta:Double,ratio:Double){offset=delta;drift=ratio-1}
+    func time(_ raw:Double)->Double {raw*(1+drift)+offset}
+    func raw(_ time:Double)->Double {(time-offset)/(1+drift)}
+    // Relate a new gesture to the last accepted worker snapshot. Retiming
+    // an already corrected word as a raw time would apply the shift twice.
+    func relative(to prior:Self)->Self {
+        if prior==self {return .flat}
+        let ratio=(1+drift)/(1+prior.drift)
+        return Self(delta:offset-prior.offset*ratio,ratio:ratio)
+    }
+    func stretching(at raw:Double,by delta:Double,around anchor:Double)->Self? {
+        guard raw.isFinite,anchor.isFinite,anchor>=0,raw>=0,abs(raw-anchor)>=12,delta.isFinite else{return nil}
+        var change=clamp(delta/(raw-anchor),-0.05-drift,0.05-drift)
+        if anchor>0 {change=clamp(change,(offset-30)/anchor,(offset+30)/anchor)}
+        return Self(offset-anchor*change,drift+change)
+    }
+    func apply(_ words:[Word],duration:Double)->[Word] {
+        if self == .flat {return words}
+        return words.compactMap{word in
+            let a=max(0,time(word.start)),z=min(duration,time(word.end))
+            return z>a ? Word(word:word.word,start:a,end:z,confidence:word.confidence,line:word.line):nil
+        }
+    }
+    func rows(_ lines:[Caption],duration:Double)->[Caption] {
+        if self == .flat {return lines}
+        return lines.compactMap{row in
+            let words=apply(row.words,duration:duration)
+            return words.isEmpty ? nil:Caption(words:words)
+        }
+    }
+}
+
 /// Units are seconds in the recording, independent of the current deck rate.
 /// Freeze the slope at mouse-down so an assist ramp cannot move a still hand.
 struct LyricSlide {
     let side:Int,key:String,startX:Double,original:Double,pixelsPerSecond:Double
-    var value:Double
+    private(set) var timing:LyricClock
+    var value:Double {timing.offset}
+    let base:LyricClock
+    let pivot,point:Double?
     let reset:Bool
 
     static func scale(_ rate:Double)->Double {155/max(0.1,rate)}
@@ -14,30 +59,50 @@ struct LyricSlide {
         if (207..<224).contains(p.y) {return 1}
         return nil
     }
-    init(_ side:Int,_ key:String,_ x:Double,_ offset:Double,_ rate:Double,reset:Bool){
+    init(_ side:Int,_ key:String,_ x:Double,_ offset:Double,_ rate:Double,reset:Bool,
+         drift:Double=0,pivot:Double?=nil,point:Double?=nil){
         self.side=side;self.key=key;self.reset=reset
         startX=x;original=offset;pixelsPerSecond=Self.scale(rate)
-        value=reset ? 0:offset
+        self.pivot=pivot;self.point=point
+        base=LyricClock(offset,drift)
+        timing=reset ? .flat:base
+    }
+    var badge:String {
+        if let point {return String(format:"DRIFT    %+.0f ms",1000*(timing.time(point)-base.time(point)))}
+        return String(format:"LYRICS    %+.0f ms",value*1000)
     }
     mutating func move(_ x:Double) {
         guard !reset,x.isFinite else{return}
         let delta=(((x-startX)/pixelsPerSecond)*100).rounded()/100
-        value=clamp(original+delta,-30,30)
+        if let point,let pivot {timing=base.stretching(at:point,by:delta,around:pivot) ?? base}
+        else {timing=LyricClock(original+delta,base.drift)}
     }
 }
 
 extension Booth {
+    func lyricClock(_ t:Track)->LyricClock {
+        if let slide=lyricSlide,slide.key==t.key {return slide.timing}
+        return LyricClock(lyricOffsets[t.key] ?? 0,lyricDrifts[t.key] ?? 0)
+    }
+    func pendingLyricClock(_ t:Track)->LyricClock {
+        lyricClock(t).relative(to:appliedLyricClocks[t.index] ?? .flat)
+    }
     func pendingLyricOffset(_ t:Track)->Double {
-        let desired:Double
-        if let slide=lyricSlide,slide.key==t.key {desired=slide.value}
-        else {desired=lyricOffsets[t.key] ?? 0}
-        return desired-(appliedLyricOffsets[t.index] ?? 0)
+        pendingLyricClock(t).offset
     }
 
-    func beginLyricSlide(_ p:NSPoint,reset:Bool)->Bool {
+    func beginLyricSlide(_ p:NSPoint,reset:Bool,stretch:Bool=false)->Bool {
         guard let i=LyricSlide.side(p),!loading.contains(i),let t=decks[i].track,
-              transcripts[t.index]?.isEmpty==false || (lyricOffsets[t.key] ?? 0) != 0 else{return false}
-        lyricSlide=LyricSlide(i,t.key,p.x,lyricOffsets[t.key] ?? 0,Double(decks[i].speed.effectiveRate),reset:reset)
+              transcripts[t.index]?.isEmpty==false || lyricClock(t) != .flat || lyricPins[t.key] != nil else{return false}
+        let base=lyricClock(t),adjust=stretch && !reset
+        let pivot=lyricPins[t.key] ?? 0,point=base.raw(decks[i].heardPosition)
+        if adjust && base.stretching(at:point,by:0,around:pivot)==nil {
+            message="Fix drift • move at least 12 seconds away from the timing pin"
+            needsDisplay=true
+            return true
+        }
+        lyricSlide=LyricSlide(i,t.key,p.x,base.offset,Double(decks[i].speed.effectiveRate),reset:reset,
+            drift:base.drift,pivot:adjust ? pivot:nil,point:adjust ? point:nil)
         needsDisplay=true
         return true
     }
@@ -48,19 +113,27 @@ extension Booth {
     func finishLyricSlide(cancel:Bool=false) {
         defer{lyricSlide=nil;needsDisplay=true}
         guard !cancel,let slide=lyricSlide,!loading.contains(slide.side),
-              let t=decks[slide.side].track,t.key==slide.key,slide.original != slide.value else{return}
-        commitLyricShift(slide.value,t)
+              let t=decks[slide.side].track,t.key==slide.key,slide.reset || slide.base != slide.timing else{return}
+        saveLyricTiming(slide.timing,t,reset:slide.reset)
     }
     func commitLyricShift(_ shift:Double,_ t:Track) {
         guard shift.isFinite else{return}
-        let value=clamp(shift,-30,30)
+        saveLyricTiming(LyricClock(shift,lyricDrifts[t.key] ?? 0),t)
+    }
+    func saveLyricTiming(_ timing:LyricClock,_ t:Track,reset:Bool=false) {
+        let value=timing.offset
         lyricOffsets[t.key]=value==0 ? nil:value
+        lyricDrifts[t.key]=timing.drift==0 ? nil:timing.drift
+        if reset {lyricPins[t.key]=nil}
         if !CommandLine.arguments.contains("--check") {
             UserDefaults.standard.set(lyricOffsets,forKey:"booth.lyricOffsets")
+            UserDefaults.standard.set(lyricDrifts,forKey:"booth.lyricDrifts")
+            if reset {UserDefaults.standard.set(lyricPins,forKey:"booth.lyricPins")}
         }
         stamps[t.index]=nil
         refreshWordsAsync(interactive:true)
-        message=String(format:"Lyrics  %+.0f ms  •  %@",value*1000,t.title)
+        message=timing.drift==0 ? String(format:"Lyrics  %+.0f ms  •  %@",value*1000,t.title):
+            String(format:"Lyrics  %+.0f ms per minute  •  %@",timing.drift*60000,t.title)
         needsDisplay=true
     }
 }

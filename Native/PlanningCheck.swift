@@ -4,7 +4,8 @@ import Foundation
 /// devices, deck instances, library scans, sample buffers or GPU work.
 enum PlanningCheck {
     private struct Side:ScoredSide {
-        let known=true,beat=0.5,grid=0.0,speed=1.0,length=120.0,frames=0
+        let known=true,beat=0.5,grid=0.0,length=120.0,frames=0
+        var speed=1.0
         var position=0.0,map:PhraseMap?
         let stem:VocalStem?=nil,bassMap:BassMap?=nil
     }
@@ -20,6 +21,15 @@ enum PlanningCheck {
         }
         do {
             let side=Side()
+            for speed in [0.65,1,1.25,1.75] {
+                let live=AudibleClock.elapsed(2,age:0.01,latency:0.08,rate:speed)
+                let early=AudibleClock.elapsed(2,age:-0.01,latency:0.08,rate:speed)
+                try expect(abs(live-2+0.07*speed)<0.000001,"presentation lag at deck speed")
+                try expect(abs(early-2+0.09*speed)<0.000001,"future audio buffer")
+                try expect(AudibleClock.elapsed(0.01,age:-0.02,latency:0.1,rate:speed)==0,"no early pad strike")
+            }
+            try expect(AudibleClock.elapsed(1,age:0.3,latency:0,rate:1)==1,"stale audio clock")
+            try expect(AudibleClock.elapsed(.nan,age:0,latency:0,rate:1)==0,"bad clock")
             let words=[word("held",8,9.8,0),word("hey",8.5,8.7,0),
                        word("last",10.15,10.42,0),word("answer",10.52,10.84,1)]
             let clock=WordTimeline(words)
@@ -51,6 +61,32 @@ enum PlanningCheck {
                 try expect(film?.anchor==(next ? 10.52:8),"film line")
             }
             try expect(LEDPhrase.read(rows,at:11.2,tunak:false)==nil,"end of caption")
+            let sheet=LyricClock(0.19)
+            guard let fitted=sheet.stretching(at:128,by:0.6,around:8) else{throw Failure(why:"pin")}
+            try expect(abs(fitted.time(8)-8.19)<0.000001,"keep the first phrase")
+            try expect(abs(fitted.time(128)-128.79)<0.000001,"move the later phrase")
+            try expect(abs(fitted.time(68)-68.49)<0.000001,"interpolate the verse")
+            try expect(fitted.stretching(at:15,by:0.01,around:8)==nil,"no drift from adjacent lines")
+            try expect(fitted.stretching(at:128,by:82,around:8)?.drift==0.05,"bound clock slope")
+            try expect(fitted.relative(to:fitted) == .flat,"no shift after install")
+            let edited=fitted.rows(rows,duration:11)
+            try expect(edited.count==2 && edited[1].words[0].line==1 && edited[1].end==11,"clip at end, retain line")
+            try expect(LyricClock(-20).rows(rows,duration:11).isEmpty,"omit empty caption")
+            let adjusted=fitted.apply(words,duration:20)
+            for t in [0.0,8.002,8.6,8.93,10.50,10.55,128.0,184.26] {
+                let actual=fitted.time(t),live=fitted.relative(to:sheet)
+                try expect(abs(live.time(sheet.time(t))-actual)<0.000001,"pending drag over cached words")
+                try expect(abs(live.raw(actual)-sheet.time(t))<0.000001,"pending projection inverse")
+                let key=WordTimeline(adjusted).cursor(adjusted,at:actual)
+                try expect(key.active==clock.cursor(words,at:t).active,"word alignment across drift")
+            }
+            for rate in [0.73,1,1.21] {
+                var slide=LyricSlide(0,"a",40,sheet.offset,rate,reset:false,pivot:8,point:128)
+                slide.move(40+0.6*155/rate)
+                try expect(slide.timing==fitted,"gesture independent of deck rate")
+                slide.move(40)
+                try expect(slide.timing==sheet,"no cumulative drift")
+            }
             let empty=HandoffForecast(side,[],enabled:false)
             try expect(empty.windows.isEmpty,"disabled forecast")
             var map=[[String:Double]]()
@@ -62,6 +98,101 @@ enum PlanningCheck {
             let data=try JSONSerialization.data(withJSONObject:["beat":0.5,"origin":0,"profile":map,"marks":[]])
             let metrics=try JSONDecoder().decode(PhraseMap.self,from:data)
             let measured=Side(map:metrics)
+            for k in [0,1,2,10,11,12,13,14,15] {
+                guard let move=DeskTiming(k,measured,measured,start:10,pivot:30.04,synchronized:true)
+                    else{throw Failure(why:"desk timing")}
+                let pickup=Double(DeskTiming.lead(k))*0.5
+                let pivot=pickup>0 ? 30.0:30.04
+                try expect(abs(move.entry+pickup-pivot)<0.00001 && abs(move.pivot-pivot)<0.00001,"desk pre-roll")
+                try expect(abs((move.end-10)-move.duration)<0.00001 && abs((move.until-move.entry)-move.duration)<0.00001,"two clocks")
+                try expect(move.fits(measured,measured,style:k),"same placement")
+                try expect(!move.fits(Side(position:10.02,map:metrics),measured,style:k),"passed placement")
+                let left=VocalPhrases(measured,[word("held",move.release-0.12,move.release+0.15,1)])
+                let right=VocalPhrases(measured,[word("reply",move.entrance-0.09,move.entrance+0.16,2)])
+                let open=VocalPhrases(measured,[])
+                let crowded=move.inspect(left,right)
+                try expect(crowded.clippedA && crowded.clippedB && !crowded.clean,"voice timing on both sides")
+                try expect(move.inspect(open,open).clean,"no false collision")
+                let manual=DeskTiming(k,measured,Side(position:4.183,map:metrics),start:10,pivot:30,synchronized:true,manual:true)
+                try expect(manual?.entry==4.183,"manual cue exact")
+                try expect(DeskTiming(k,measured,measured,start:119.999,pivot:10,synchronized:true)==nil,"end of A")
+                try expect(DeskTiming(k,measured,measured,start:1,pivot:121,synchronized:true)==nil,"end of B")
+            }
+            if let blend=DeskTiming(0,measured,measured,start:10,pivot:30,synchronized:true) {
+                let a=VocalPhrases(measured,[word("one",10.01,10.21),word("two",11.5,12.6)])
+                let b=VocalPhrases(measured,[word("back",28.01,28.21)])
+                try expect(blend.inspect(a,b).clash<0.01,"closed receiver")
+                let both=VocalPhrases(measured,[word("overlap",29.51,30.49)])
+                try expect(blend.inspect(a,both).clash>0.5,"overlapping singers")
+                var slower=measured
+                slower.speed=0.99
+                try expect(!blend.fits(measured,slower,style:0),"changed pitch fader")
+                try expect(!blend.fits(measured,measured,style:14),"changed style")
+                let echo=DeskTiming(1,slower,measured,start:10,pivot:21,synchronized:true)
+                try expect(echo?.synced==false && abs((echo?.until ?? 0)-21-1/0.99)<0.00001,"native receiver tempo")
+            }else{throw Failure(why:"desk blend")}
+            // A complete syllable, a later ad-lib, and the receiving singer.
+            // All values below are fictional times in source seconds.
+            let last=VocalPhrases(measured,[word("last",9.68,9.91,0),word("new",10.25,11,1)])
+            guard let tail=WordEcho.Tail.read(last,at:10) else{throw Failure(why:"no tail")}
+            try expect(tail.release>tail.stop && tail.release<10,"dry word first")
+            let interrupted=VocalPhrases(measured,[word("late",9.65,10.16,0),word("tag",9.78,9.90,1)])
+            try expect(WordEcho.Tail.read(interrupted,at:10)==nil,"no ad-lib over long note")
+            let splitLine=VocalPhrases(measured,[word("start",9.70,9.90,2),word("end",10.25,10.75,2)])
+            try expect(WordEcho.Tail.read(splitLine,at:10)==nil,"no unfinished line")
+            let openB=VocalPhrases(measured,[word("arrival",22,22.8,1)])
+            func pattern(_ b:VocalPhrases,rate:Double=1)->[Double]? {
+                WordEcho.pattern(tail,rateA:1,guide:b,hit:20,rateB:rate)
+            }
+            try expect(pattern(openB)==[0.5,1.5,2.5],"offbeat delays")
+            let firstPickup=VocalPhrases(measured,[word("pickup",20.19,20.36,1)])
+            try expect(pattern(firstPickup)==[1,2,3],"delay around a pickup")
+            let busy=VocalPhrases(measured,[word("vocal",20.1,21.55,1)])
+            try expect(pattern(busy)==nil && pattern(openB,rate:2)==nil,"no space for replies")
+            try expect(pattern(VocalPhrases(measured,[]))==nil,"need vocal evidence")
+            let late=VocalPhrases(measured,[word("next",21.2,21.8,1)])
+            try expect(pattern(late)==[0.5,1.5],"drop the final repeat")
+            try expect(WordEcho.edge(0,duration:tail.length)==0 && WordEcho.edge(tail.length,duration:tail.length)==0,"smooth sample edges")
+            try expect(WordEcho.edge(0.05,duration:tail.length)==1 && WordEcho.gain(0)>WordEcho.gain(1) &&
+                       WordEcho.gain(1)>WordEcho.gain(2),"decaying replies")
+            let throwTest=WordEcho(tail:tail,hit:20,taps:[0.5,1.5,2.5])
+            let oldRows=Caption.group([word("tail",9.68,9.91,0)])
+            let nextRows=Caption.group([word("back",20.6,20.68,0)])
+            func response(_ t:Double)->WordEcho.Reply? {throwTest.reply(at:t,beat:0.5,rateA:1,rateB:1.1)}
+            guard let heard=response(20.26),
+                  let printed=heard.line(oldRows,over:nextRows,at:20.26) else{throw Failure(why:"echo caption")}
+            try expect(abs(printed.end-21.503)<0.00001 && printed.start==20.25,"echo length follows two clocks")
+            try expect(response(20.2499)==nil && response(21.504)==nil,"no premature or stale echo")
+            try expect(response(20.63)?.line(oldRows,over:nextRows,at:20.63)==nil,"incoming lead gets priority")
+            try expect(heard.line(oldRows,over:nextRows,at:20.26,sheetTime:20.63)==nil,"drag gives singer priority")
+            try expect(heard.line(nil,over:nextRows,at:20.26)==nil,"respect hidden lyrics")
+            try expect(heard.line(rows,over:nil,at:20.26)==nil,"reject unrelated last word")
+            try expect(LEDPhrase.read([printed],at:20.3,tunak:false)?.words==["tail"],"LED shows only sampled word")
+            try expect((response(20.76)?.accent ?? 1)<heard.accent,"no full screen pulsing")
+            var ticks=MixMark(start:20,stop:20,accent:20,armed:true)
+            ticks.pattern = .answers(throwTest,0.5,1.1)
+            var strikes=[Double](),gates=[Double]()
+            ticks.gates{at,length,_ in strikes.append(at);gates.append(length)}
+            try expect(strikes==[20.25,20.75,21.25] && abs(gates.last!+strikes.last!-printed.end)<0.00001,"echo marks match projected tail")
+            ticks.pattern = .pads([.init(at:0.75,pad:3,gate:0.375,velocity:1)],0.48)
+            var padGate=false
+            ticks.gates{at,length,pad in padGate=pad==3 && abs(at-20.36)<0.00001 && abs(length-0.18)<0.00001}
+            try expect(padGate,"preserve pad rests, accents and gate length")
+            for style in [3,4,5,6,7,8,17,18,20,21,22,23,24,26,27] {
+                let bars=editBars(style)
+                guard let plan=EditTiming(style,measured,measured,start:12,hit:32,bars:bars,shift:0)
+                    else{throw Failure(why:"edit timing")}
+                let empty=VocalPhrases(measured,[])
+                let badA=VocalPhrases(measured,[word("A",plan.release-0.25,plan.release+0.22,5)])
+                let badB=VocalPhrases(measured,[word("B",plan.entrance-0.25,plan.entrance+0.22,6)])
+                try expect(plan.clear(empty,empty) && !plan.clear(badA,empty) && !plan.clear(empty,badB),"protect both ends")
+                try expect(!plan.fits(measured,measured,style:style,shift:1),"reject key change")
+                try expect(!plan.fits(Side(position:12,map:metrics),measured,style:style,shift:0),"reject stale window")
+                let lead=longOverlap(style) ? Double(bars*4)*measured.beat:0
+                try expect(plan.entry==32-lead,"preserve lead-in")
+            }
+            try expect(EditTiming(36,measured,measured,start:10,hit:32,bars:4,shift:0)==nil,"never invent a riff")
+            try expect(EditTiming(16,measured,measured,start:10,hit:32,bars:8,shift:0)==nil,"never invent a bass loop")
             let verse=[word("verse",10,23.9,0),word("bridge",28,39,1)]
             let ahead=HandoffForecast(measured,verse)
             let forecast=ahead.ranked(measured,words:[word("entry",4,5.6,0)],at:4).first
@@ -90,6 +221,34 @@ enum PlanningCheck {
             try expect(auto.best([longer,better],starred:[],recent:[17,17])?.track.index==1,"vary recent moves")
             auto.seen.insert(two.song.record)
             try expect(auto.best([longer,better],starred:[],recent:[])?.track.index==1,"no repeat")
+            guard let move=DeskTiming(0,measured,measured,start:29,pivot:20,synchronized:true),
+                  let quick=AutoWindow(.fast,entry:0,side:measured,ideal:94),
+                  let steady=AutoWindow(.medium,entry:0,side:measured,ideal:94) else{throw Failure(why:"pace setup")}
+            let timed=PickCue(from:"a",to:one.key,at:24,style:0,tempo:1,grid:0,shift:0,locked:true,desk:move)
+            let option=Pick(track:one,style:0,why:"timed",score:5.8,link:nil,cue:timed)
+            try expect(option.displayTime(beat:0.5)==29 && timed.arrives==33,"show first sound, score completed exchange")
+            try expect(option.available(at:27,beat:0.5) && !option.available(at:28.36,beat:0.5),"reserve scheduling lead")
+            try expect(QueuedMix.timing(1.651,pinned:true) == .wait,"do not schedule too early")
+            try expect(QueuedMix.timing(1.65,pinned:true) == .submit,"on-time scheduler")
+            try expect(QueuedMix.timing(0.08,pinned:true) == .missed,"never improvise a missed ARM")
+            try expect(QueuedMix.timing(-0.04,pinned:false) == .findNext,"late phrase fallback")
+            try expect(QueuedMix.timing(.nan,pinned:false) == .missed,"no invalid host time")
+            let aMark=MixMark(move,outgoing:true,armed:false),bMark=MixMark(move,outgoing:false,armed:true)
+            try expect(aMark.label=="PLAN" && aMark.start==29 && aMark.stop==33 && aMark.accent==move.release,"source mark")
+            try expect(bMark.label=="MIX" && bMark.start==18 && bMark.stop==22 && bMark.accent==move.entrance,"receiver mark")
+            try expect(quick.score(timed,now:0) != nil && steady.score(timed,now:0)==nil,"pace by arrival")
+            try expect(AutoWindow(.nearEnd,entry:0,side:measured,ideal:94)==nil,"outro search stays independent")
+            try expect(quick.score(timed,now:27)==nil,"reserve load time")
+            let protect=AutoWindow(.fast,entry:0,side:measured,ideal:94,drop:30)
+            try expect(protect?.score(timed,now:0)==nil,"never shortcut through a drop")
+            let run=AutoRun()
+            let choices=[1:[longer,option,better]]
+            try expect(run.best([longer],starred:[],recent:[],window:quick,alternatives:choices)?.style==0,"reuse fitting alternate")
+            try expect(run.best([longer],starred:[],recent:[],window:steady,alternatives:choices)?.style==3,"keep original for rephrasing")
+            try expect(run.best([longer],starred:[],recent:[],window:quick,alternatives:choices,now:29)==nil,"no stale options or off-page songs")
+            let heldLine=VocalPhrases(measured,[word("held",6.8,9.5,3)])
+            let clean=EntryHints().cleanEntrance(measured,heldLine,near:8,options:[],limit:20)
+            try expect(!heldLine.canEnter(8) && clean.map{heldLine.canEnter($0)}==true,"avoid a mid-lyric entrance")
             var catalog=[Int:[Pick]]()
             for n in 0..<25 {
                 let track=Track(title:"Record "+String(n),genre:"Band "+String(n),bpm:120,file:nil,index:n+10)

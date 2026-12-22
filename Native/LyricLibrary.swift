@@ -21,6 +21,7 @@ struct LyricFile {
 struct LyricScan {
     let tracks:[Track],lengths:[Int:Double],offsets:[String:Double]
     let stamps:[Int:String],transcripts:[Int:[Word]],root:URL,preferences:[String:String]
+    var drifts=[String:Double]()
 
     struct Update {
         let index:Int,stamp:String,stem:VocalStem?,source:String
@@ -54,6 +55,7 @@ struct LyricScan {
             let metadata=LyricFile(root.appendingPathComponent("stems-audio/"+base)).date
             let wav=LyricFile(root.appendingPathComponent("stems-audio/"+file.lastPathComponent+".wav")).date
             let aligned=LyricFile(table).date,offset=offsets[t.key] ?? 0
+            let timing=LyricClock(offset,drifts[t.key] ?? 0)
             let hash=TrackAnalysis.hash(file.path),preference=preferences[t.key] ?? "Auto"
             let refined=root.appendingPathComponent("refined-lyrics/"+hash+".json")
             let reference=root.appendingPathComponent("synced-lyrics/"+hash+".json")
@@ -65,7 +67,7 @@ struct LyricScan {
             let corrections=root.appendingPathComponent("roman-phrases/"+hash+".json")
             let notesFile=LyricFile(corrections)
             let lead=LyricFile(LeadCache.location(file,root))
-            let revision=stamp+",\(lead.date),\(lead.size)"+",\(proof.date),\(proof.size),\(notesFile.date),\(notesFile.size)"
+            let revision=stamp+",\(timing.drift),\(lead.date),\(lead.size)"+",\(proof.date),\(proof.size),\(notesFile.date),\(notesFile.size)"
             guard stamps[t.index] != revision else{continue}
 
             file.removeAllCachedResourceValues()
@@ -114,7 +116,7 @@ struct LyricScan {
                    duration:duration,stem:metadata,vocals:vocalsDate,vdj:importedDate,mix:mixDate,alignment:aligned) {
                 let rawClock=fit.unshifted
                 let clock=retime(rawClock,"SYNC")
-                let rows=fit.captions(offset:offset,duration:duration,clock:clock ?? rawClock)
+                let rows=timing.rows(fit.captions(offset:0,duration:duration,clock:clock ?? rawClock),duration:duration)
                 mapped=rows;display=rows.flatMap(\.words);source="SYNC"
             }
             if display.isEmpty,mapped==nil {
@@ -125,12 +127,7 @@ struct LyricScan {
                 if let timed=retime(display,source) {display=timed}
             }
             // Always start from disk, even after a nudge or a cache refresh.
-            if offset != 0,mapped==nil {
-                display=display.compactMap{word in
-                    let start=max(0,word.start+offset),end=min(duration,word.end+offset)
-                    return end>start ? Word(word:word.word,start:start,end:end,confidence:word.confidence,line:word.line):nil
-                }
-            }
+            if mapped==nil {display=timing.apply(display,duration:duration)}
             lines[t.index]=display.isEmpty ? nil:display
             let words=display.filter{$0.confidence>=0.75 && $0.end-$0.start>=0.06 && $0.token.count>=4 && !filler.contains($0.token)}
             let captions=mapped ?? Caption.group(display)
@@ -156,7 +153,7 @@ struct LyricScan {
                let sheet=RefinedLyrics.accepted(file:section,original:original,key:hash,reference:reference,
                    duration:duration,stem:metadata,vocals:vocalsDate,vdj:importedDate,mix:mixDate,
                    alignment:aligned,projectionStem:wav) {
-                let rows=sheet.captions(offset:offset,duration:duration)
+                let rows=timing.rows(sheet.captions(offset:0,duration:duration),duration:duration)
                 if !rows.isEmpty {
                     passages=rows
                     romanPassages=rows.map{Caption(words:roman.display($0.words,using:notes))}
@@ -176,7 +173,7 @@ extension Booth {
     private static var lyricJobs=[ObjectIdentifier:UUID]()
 
     private var lyricScan:LyricScan {
-        LyricScan(tracks:library,lengths:lengths,offsets:lyricOffsets,stamps:stamps,transcripts:transcripts,root:dataRoot,preferences:lyricPreferences)
+        LyricScan(tracks:library,lengths:lengths,offsets:lyricOffsets,stamps:stamps,transcripts:transcripts,root:dataRoot,preferences:lyricPreferences,drifts:lyricDrifts)
     }
 
     private func install(_ batch:LyricScan.Batch) {
@@ -188,7 +185,8 @@ extension Booth {
             let i=row.index
             library[i].stem=row.stem
             for deck in decks where deck.track?.index==i {deck.track.stem=row.stem}
-            appliedLyricOffsets[i]=lyricOffsets[library[i].key] ?? 0
+            let key=library[i].key
+            appliedLyricClocks[i]=LyricClock(lyricOffsets[key] ?? 0,lyricDrifts[key] ?? 0)
             stamps[i]=row.stamp
             captions[i]=row.captions
             stagePassages[i]=row.passages
@@ -220,7 +218,7 @@ extension Booth {
             DispatchQueue.main.async { [weak self] in
                 guard let self,ticket==self.setTicket,self.preparingSet else{return}
                 if self.stamps==input.stamps,self.lengths==input.lengths,
-                   self.lyricOffsets==input.offsets,self.lyricPreferences==input.preferences,
+                   self.lyricOffsets==input.offsets,self.lyricDrifts==input.drifts,self.lyricPreferences==input.preferences,
                    self.library.count==input.tracks.count,
                    zip(self.library,input.tracks).allSatisfy({$0.index==$1.index && $0.file==$1.file}) {
                     self.install(batch)
@@ -252,7 +250,7 @@ extension Booth {
                 guard Booth.lyricJobs[id]==token else{return}
                 Booth.lyricJobs[id]=nil
                 guard let self,self.stamps==input.stamps,self.lengths==input.lengths,
-                      self.lyricOffsets==input.offsets,self.lyricPreferences==input.preferences,self.library.count==input.tracks.count,
+                      self.lyricOffsets==input.offsets,self.lyricDrifts==input.drifts,self.lyricPreferences==input.preferences,self.library.count==input.tracks.count,
                       zip(self.library,input.tracks).allSatisfy({$0.index==$1.index && $0.file==$1.file}) else{return}
                 self.install(batch)
                 if interactive {self.lastHeard=nil;self.rank();self.needsDisplay=true}

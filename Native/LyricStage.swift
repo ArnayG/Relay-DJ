@@ -34,24 +34,35 @@ struct Caption {
     }
 }
 
+enum AudibleClock {
+    /// Translate a timestamp from the current render quantum to seconds of
+    /// source heard now. A future stamp has a negative age. A stale stamp
+    /// after a pause or route change is never extrapolated into new audio.
+    static func elapsed(_ seconds:Double,age:Double,latency:Double,rate:Double)->Double {
+        guard seconds.isFinite,rate.isFinite,rate>0 else{return 0}
+        let delta=abs(age)<0.12 ? age:0
+        let lag=latency.isFinite ? clamp(latency,0,1.5):0
+        return max(0,seconds+(delta-lag)*rate)
+    }
+}
+
 extension Deck {
     // Only compensate the display. Never move a musical cue to chase latency.
-    var heardPosition:Double {
-        guard running else{return held}
+    var heardElapsed:Double {
+        guard running else{return 0}
         let sample=stems.clock
-        guard sample.host != 0 else{return held}
+        guard sample.host != 0 else{return 0}
         // The audio thread may already have rendered the next hardware block.
         // Compare its timestamp to this paint, then compensate the downstream
         // latency once. Wrap loops only after converting to audible time.
         let now=mach_absolute_time()
-        var delta=0.0
-        if sample.host != 0 {
-            let age=now>=sample.host ? AVAudioTime.seconds(forHostTime:now-sample.host):
-                -AVAudioTime.seconds(forHostTime:sample.host-now)
-            if abs(age)<0.12 {delta=age}
-        }
-        let lag=clamp(player.outputPresentationLatency,0,1.5)
-        let elapsed=sample.elapsed+(delta-lag)*Double(speed.effectiveRate)
+        let age=now>=sample.host ? AVAudioTime.seconds(forHostTime:now-sample.host):
+            -AVAudioTime.seconds(forHostTime:sample.host-now)
+        return AudibleClock.elapsed(sample.elapsed,age:age,latency:player.outputPresentationLatency,
+                                    rate:Double(speed.effectiveRate))
+    }
+    var heardPosition:Double {
+        let elapsed=heardElapsed
         guard elapsed>0 else{return held}
         if let edit {return edit.incoming(at:elapsed)}
         if let s=loopStart {return s+max(0,start-s+elapsed).truncatingRemainder(dividingBy:loopLength)}
@@ -91,9 +102,22 @@ extension Booth {
 
     func lyricMenu(_ i:Int) {
         let menu=NSMenu(),track=decks[i].track!
-        let ms=Int(((lyricOffsets[track.key] ?? 0)*1000).rounded())
+        let now=decks[i].heardPosition,clock=lyricClock(track)
+        let ms=Int(((now-clock.raw(now))*1000).rounded())
         menu.addItem(withTitle:"Deck "+(i==0 ? "A":"B")+" lyrics  •  \(ms) ms",action:nil,keyEquivalent:"")
         menu.addItem(withTitle:"Option-drag the lyric strip to align   •   Double-click with Option to reset",action:nil,keyEquivalent:"")
+        if transcripts[track.index]?.isEmpty==false {
+            let held=lyricPins[track.key].map{timeString(clock.time($0))} ?? "0:00"
+            let mark=menu.addItem(withTitle:"Pin timing here  •  "+timeString(now),action:#selector(pinLyricTiming(_:)),keyEquivalent:"")
+            // Freeze the record and position when the menu opens. The audio
+            // can keep playing while the DJ looks for this command.
+            mark.target=self;mark.tag=i
+            mark.representedObject=[track.key:max(0,clock.raw(now))]
+            menu.addItem(withTitle:"Shift-Option-drag later to fix drift  •  pin "+held,action:nil,keyEquivalent:"")
+            if clock.drift != 0 {
+                menu.addItem(withTitle:String(format:"Drift correction  %+.0f ms per minute",clock.drift*60000),action:nil,keyEquivalent:"")
+            }
+        }
         if sungTracks.contains(track.index) {
             menu.addItem(withTitle:"Word timing matched to the vocal stem",action:nil,keyEquivalent:"")
         }
@@ -117,6 +141,17 @@ extension Booth {
         }
         menu.popUp(positioning:nil,at:NSPoint(x:205+700*i,y:94),in:self)
     }
+    @objc func pinLyricTiming(_ sender:NSMenuItem) {
+        guard decks.indices.contains(sender.tag),let track=decks[sender.tag].track,
+              let pin=sender.representedObject as? [String:Double],
+              let raw=pin[track.key],raw.isFinite,!loading.contains(sender.tag) else{return}
+        lyricPins[track.key]=raw
+        if !CommandLine.arguments.contains("--check"){
+            UserDefaults.standard.set(lyricPins,forKey:"booth.lyricPins")
+        }
+        message="Timing pinned at "+timeString(lyricClock(track).time(raw))+" • Shift-Option-drag a later line"
+        needsDisplay=true
+    }
     @objc func chooseLyrics(_ sender:NSMenuItem){
         guard let value=sender.representedObject as? String,decks.indices.contains(sender.tag) else{return}
         let track=decks[sender.tag].track!
@@ -136,7 +171,8 @@ extension Booth {
     @objc func retime(_ sender:NSMenuItem){
         guard let i=sender.representedObject as? Int else{return}
         let t=decks[i].track!,key=t.key
-        let shift=sender.tag==0 ? 0:clamp((lyricOffsets[key] ?? 0)+Double(sender.tag)/1000,-30,30)
+        if sender.tag==0 {saveLyricTiming(.flat,t,reset:true);return}
+        let shift=clamp((lyricOffsets[key] ?? 0)+Double(sender.tag)/1000,-30,30)
         commitLyricShift(shift,t)
     }
 }

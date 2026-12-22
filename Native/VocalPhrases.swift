@@ -33,6 +33,13 @@ struct VocalPhrases {
         let i=first(stop)
         return i>0 && sungUntil[i-1]>t
     }
+    /// A sharp attack just after the downbeat is a good way to announce
+    /// the new record. A sustained note crossing it has lost its attack.
+    func canEnter(_ time:Double)->Bool {
+        guard !lyricEdge(time).breaksLine else{return false}
+        guard let stem else{return true}
+        return stem.voiced(time-0.14,time)<=0.65 || stem.voiced(time,time+0.14)<=0.65
+    }
     /// Measure an uninterrupted opening in the isolated voice. The text
     /// alone often ends while a vowel or a harmony is still on the record.
     private func silence(_ t:Double)->(Double,Double) {
