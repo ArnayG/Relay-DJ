@@ -6,6 +6,8 @@ A native two-deck DJ app for Mac. Play from the keyboard or pair an iPad as the 
 
 [First mix](#play-your-first-mix) · [Local analysis](#prepare-your-music) · [Projector](#project-a-song) · [iPad](#connect-an-ipad) · [Requests](Requests/README.md) · [Troubleshooting](#troubleshooting)
 
+**0.9.1 rehearsal preview.** This snapshot changes timing, recommendation scoring, Pitch Play and stage motion. The silent checks below assess control logic. Audition your own tracks and verify physical outputs before relying on it in a set.
+
 ## Build the Mac app
 
 The reference setup is an Apple Silicon Mac on macOS 26 with Swift 6, Node 24 and npm. Use a writable local folder outside cloud sync. The optional analysis stack targets native arm64 Python 3.12. Earlier systems and Intel Macs are unverified. The optional iPad app requires full Xcode.
@@ -47,6 +49,12 @@ The first build installs the pinned Three.js and esbuild packages in `Projector/
 
 Click the board after typing in a search field to return the keyboard to the decks. **Esc** stops queued actions and hides presentation windows. Use the deck transports to stop music.
 
+### Choosing a handoff
+
+**Suggested Next** shows up to twelve different recordings per page. Select a row to load the song and move. Use **New Picks** and **Back** to browse. Right-click a title to see other techniques that fit. Blue and red identify the receiving deck. A gold stripe marks an arrangement for that pair.
+
+Read the reason and the **IN** countdown on a row. Press **ARM** to keep that opportunity. **Mix Now** looks for the next suitable phrase and may wait through a line. **Mix Later** looks near the end of the main material. When one move expires, the remaining rows stay in place whenever possible. The score compares the two records’ energy, bass and vocals at their proposed entrances.
+
 ## Prepare your music
 
 Basic mixing works after the Mac build. For stem buttons, advanced beat and drop detection, speech recognition and word timing, close Relay or stop playback and install the local workers. The checks use Python 3.12 for processing, CMake for whisper.cpp and FFmpeg for media. The first install downloads large packages and model files. The full bundle of selected model weights alone is roughly 3 GB. Separated audio and footage can require much more space.
@@ -72,6 +80,26 @@ Turn on **AI Assist**, then press **S** or click **Prepare Set**. Begin with **5
 
 The duration choices are 5, 15, 30, 45, 60, 90 and 120 minutes. Give Relay more music than the target length. Loops, duplicate exclusions and compatible phrase choices affect the result. Disable **Video**, **Fresh**, **Saved** or a restrictive genre filter if the pool is too small. Right-click an imported song to update its genre tags.
 
+### Play one cue with the pads
+
+Use **Performance → Prepare Library** to build the note cache. For command-line preparation set `RELAY_LEAD_WORKER="$PWD/Relay.app/Contents/MacOS/Relay"` when running `Tools/prepare_library.py`. Leave both tracks available locally.
+
+Choose **RIFF** for a synth or piano line, or **BASS** for a bassline. **N** opens the pads. **C** captures a sound. **H** auditions a pattern if it fits. Pad numbers follow the two rows on screen. Each pad transposes one sound from A. **CUE** marks its original pitch. Automatic Pitch Play looks for a repeating instrumental line from B, checks its timing and rejects likely vocal bleed. It skips a line if the notes do not fit on one page or the sound runs out too early. A manually placed B cue can target a specific one-off phrase.
+
+### Inspect timing without playback
+
+Run these commands from the project root after building. The planning check uses synthetic values. The inspectors read already prepared timing metadata and do not decode the tracks, create caches or launch the booth. Substitute your own file paths.
+
+```sh
+app=./Relay.app/Contents/MacOS/Relay
+"$app" --check-planning
+"$app" --inspect-picks 35 "/path/A.flac" "/path/B.m4a" "/path/C.mp3"
+"$app" --inspect-pads 70 52 "/path/A.flac" "/path/B.m4a"
+python3 -B Tools/check_pitch_play.py --self-test
+```
+
+For **inspect-picks**, specify the current time on A in seconds and one to twelve candidate tracks. **Page** gives the suggested order. The last line includes the number of failed checks. For **inspect-pads**, specify the proposed four-bar edit start on A and desired entrance on B in seconds. The output shows the selected attack, page, pad sequence and note lengths in beats, or why a pair was skipped. These checks assume straight playback at native speed without manual offsets, live masks or play history.
+
 ### Check Pitch Play in a saved set
 
 Choose **Performance → Show Saved Performances** and find the set’s `set.json`. Replace `SET-ID` with its folder name. Run either command from the project root.
@@ -84,6 +112,8 @@ python3 -B Tools/check_pitch_play.py --cue C4 "Performances/SET-ID/set.json"
 The checker reads only JSON. It checks tap timing and reports note range, overlaps and possible pad layouts for each Pitch Play row. Use `--cue` for deck A’s sounding pitch at zero pad shift after tuning. Without it, the suggested cue is hypothetical. Older sets with pad labels missing octaves or using intervals cannot be checked. All eight labels must be notes such as `C4` or `F#3`. Audition the mix to judge the sound.
 
 ## Project a song
+
+During a live exchange the film and LED layers can follow different parts of the mixer. A new drum pattern can appear before the outgoing singer gives way. For local hand tracking see [optional gesture setup](Tools/films/README.md#optional-hand-tracking). The waveform and projector read enhanced LRC timings, including overlapping singers.
 
 The built-in scenes work without movie files. Press **Visuals** for the stage. For synchronized footage, run the local video setup once.
 

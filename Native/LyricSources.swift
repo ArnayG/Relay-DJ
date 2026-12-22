@@ -5,9 +5,52 @@ struct Word:Decodable {
     // An authored line ID is independent of the number of words that fit
     // across a screen. Speech tokens without an authored line keep nil.
     var line:Int? = nil
-    private enum CodingKeys:String,CodingKey {case word,start,end,confidence}
+    private enum CodingKeys:String,CodingKey {case word,start,end,confidence,line}
     var token:String {
         word.lowercased().replacingOccurrences(of:"’",with:"'").trimmingCharacters(in:.punctuationCharacters)
+    }
+}
+
+// Older speech sidecars omit line or use a free-text field of that name.
+// An unsupported line tag must not discard an otherwise valid transcript.
+extension Word {
+    init(from decoder:Decoder)throws {
+        let value=try decoder.container(keyedBy:CodingKeys.self)
+        word=try value.decode(String.self,forKey:.word)
+        start=try value.decode(Double.self,forKey:.start)
+        end=try value.decode(Double.self,forKey:.end)
+        confidence=try value.decode(Double.self,forKey:.confidence)
+        line=(try? value.decode(Int.self,forKey:.line)) ??
+            (try? value.decode(String.self,forKey:.line)).flatMap(Int.init)
+    }
+}
+
+// Sparse links for overlapping singers. A later, shorter ad-lib can end
+// while a previous word is still sounding. Build on the library worker so
+// following the playhead, a jog or a loop never scans the whole verse.
+struct WordTimeline {
+    private var held=[Int:Int]()
+    init(_ words:[Word]) {
+        var stack=[Int]()
+        for j in words.indices {
+            while let k=stack.last,words[k].end<=words[j].end {stack.removeLast()}
+            if let k=stack.last {held[j]=k}
+            stack.append(j)
+        }
+    }
+    func cursor(_ words:[Word],at t:Double,since:Double?=nil)->(next:Int,active:Int?) {
+        var lo=0,hi=words.count
+        while lo<hi {
+            let i=(lo+hi)/2
+            if words[i].start<=t {lo=i+1}else{hi=i}
+        }
+        var i=lo-1
+        while i>=0 {
+            if words[i].end>(since ?? t) {return (lo,i)}
+            guard let k=held[i] else{break}
+            i=k
+        }
+        return (lo,nil)
     }
 }
 
@@ -41,9 +84,21 @@ enum LyricSources {
             for m in tags {lines.append((seconds(m,s),body,seconds(m,s)-seconds(first,s)))}
         }
         lines.sort{$0.at<$1.at}
-        var result=[Word]()
-        for (index,line) in lines.enumerated() {
-            let limit=index+1<lines.count ? min(duration,lines[index+1].at):duration
+        // Parse simultaneous call and response rows independently. Each
+        // has its own absolute word tags and repeated-line time offset.
+        // Use the next distinct timestamp as their shared upper bound.
+        var result=[Word](),index = -1,limit=duration
+        var seen=Set<String>()
+        for (i,line) in lines.enumerated() {
+            if i==0 || lines[i-1].at != line.at {
+                index+=1
+                seen.removeAll(keepingCapacity:true)
+                var j=i+1
+                while j<lines.count && lines[j].at==line.at {j+=1}
+                limit=j<lines.count ? min(duration,lines[j].at):duration
+            }
+            let body=line.body.trimmingCharacters(in:.whitespaces)
+            guard !body.isEmpty,seen.insert(body).inserted else{continue}
             var start=line.at,left=0
             let s=line.body as NSString
             let marks=mark.matches(in:line.body,range:NSRange(location:0,length:s.length))
@@ -68,7 +123,8 @@ enum LyricSources {
             }
             phrase(s.substring(from:left),limit,false)
         }
-        return result
+        // Stable order preserves the file's call before its response at a tie.
+        return result.sorted{$0.start<$1.start}
     }
 
     static func valid(_ words:[Word],duration:Double)->[Word] {

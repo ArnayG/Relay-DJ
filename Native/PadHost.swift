@@ -267,8 +267,8 @@ final class PadHost:NSObject, MCNearbyServiceAdvertiserDelegate, MCSessionDelega
             return PadSuggestion(track:t.index,style:pick.style,title:label(t.title,120),
                 artist:label(t.genre,100),bpm:t.bpm>0 ? String(format:"%.1f",t.bpm) : "—",
                 key:label(t.tags?.key ?? "",14),move:label(pick.arrangementTitle ?? moveNames[pick.style],70),
-                reason:label(pick.why.components(separatedBy:"   /   ").first ?? pick.why,160),
-                special:pick.arrangementTitle != nil,word:pick.link != nil,at:pick.cue?.at)
+                reason:label(pick.shortReason,160),
+                special:pick.arrangementTitle != nil,word:pick.link != nil,at:pick.expires(beat:b.decks[1-head.target].beat))
         }
     }
 
@@ -281,9 +281,10 @@ final class PadHost:NSObject, MCNearbyServiceAdvertiserDelegate, MCSessionDelega
             b.showPage(Int(cmd.value),version:head.version)
         case "pickLoad","pickTrial":
             guard cmd.value >= 0, cmd.value < Double(head.count), cmd.value.rounded() == cmd.value else { return }
-            let pick = b.picks[Int(cmd.value)]
+            let pick = b.picks[Int(cmd.value)],source=b.decks[1-head.target]
             guard cmd.pickTrack == pick.track.index, cmd.pickStyle == pick.style,
-                  cmd.pickTime == pick.cue?.at else { return }
+                  cmd.pickTime == pick.expires(beat:source.beat),
+                  pick.available(at:source.position,beat:source.beat) else { return }
             // Row numbers on the Mac refer to visible rows after scrolling.
             // The absolute slot was checked above. Reuse every other load guard.
             if cmd.action=="pickLoad" {
@@ -367,6 +368,8 @@ final class PadHost:NSObject, MCNearbyServiceAdvertiserDelegate, MCSessionDelega
             a.stems=d.stems.ready ? d.stems.values:nil
             a.stemSolo=d.stems.solo
             let bank=b.pitchPads[i]
+            a.pitchPart=LeadPhrase.Part.selected.rawValue
+            a.pitchReference=bank.ready ? bank.shifts.firstIndex(of:0):nil
             a.pitchNames=bank.labels;a.pitchReady=bank.ready;a.pitchBusy=bank.preparing
             a.pitchKey=bank.ready ? bank.targetKey:b.decks[1-i].effectiveKey
             a.pitchBeats=b.pitchLength[i];a.pitchHint=bank.suggested;a.pitchNext=bank.preLit
@@ -384,8 +387,10 @@ final class PadHost:NSObject, MCNearbyServiceAdvertiserDelegate, MCSessionDelega
             }
             if let score=b.printedPitch(i) {
                 a.mode=5;a.pitchNames=score.part.labels;a.pitchReady=true;a.pitchBusy=false
+                a.pitchReference=score.part.reference
+                a.pitchPart=score.part.lead;a.pitchPrinted=true
                 a.pitchKey="AUTO • "+b.decks[1-i].effectiveKey
-                a.pitchHint=score.part.taps.filter{$0.at>=score.beats-4}.map(\.pad)
+                a.pitchHint=score.part.taps.filter{$0.at+$0.gate>score.beat}.prefix(8).map(\.pad)
                 a.pitchNext=score.part.next(score.beat)
                 let played=score.part.active(score.beat)
                 a.pads=(0..<8).map{played==$0}
@@ -473,9 +478,11 @@ final class PadHost:NSObject, MCNearbyServiceAdvertiserDelegate, MCSessionDelega
         case "mode" where (0...5).contains(v):
             b.selectPadBank(i,Int(v))
             if b.manual[i].roll==nil {rolls[i]=nil}
-        case "pitchCapture":b.samplePitch(i)
+        case "pitchPart" where (v==0 || v==1) && b.pitchOpen[i] && b.printedPitch(i)==nil:
+            b.setPitchPart(v==0 ? .keys:.bass)
+        case "pitchCapture" where b.printedPitch(i)==nil:b.samplePitch(i)
         case "pitchStop":b.stopPitch(i)
-        case "pitchDemo":b.demoPitch(i)
+        case "pitchDemo" where b.printedPitch(i)==nil:b.demoPitch(i)
         case "pitchBeats" where [0.5,1.0,2.0,4.0].contains(v):b.pitchLength[i]=v
         case "pad" where (0...7).contains(v) && b.pitchOpen[i]:b.playPitch(i,Int(v))
         case "pad" where (0...7).contains(v):

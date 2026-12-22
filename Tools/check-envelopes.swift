@@ -201,9 +201,38 @@ import AVFoundation
         print("Isolated kit hits",total,"largest attack offset ms",worst*1000)
     }
 
-    /// The answer is intentionally absent from A and no key tag is present
-    /// on B. The edit has to find four notes in real PCM, transpose the
-    /// original vocal, leave the next deck dry and report the matching pads.
+    /// One C4 hit that is long enough even after the +7 pad speeds it
+    /// up. Place it in A's opening bar so its attack really is in the mix.
+    private static func pitchSource(_ a:SongSide)->SongSide {
+        let n=Int(a.pcm.frameLength),dry=make(n)
+        let first=Int(10.25*rate),count=Int(1.6*rate)
+        let omega=2*pi*440*exp2(-9.0/12)/rate
+        for c in 0...1 {
+            let p=dry.floatChannelData![c]
+            p.update(from:a.pcm.floatChannelData![c],count:n)
+            for j in 0..<count {
+                let x=Float(min(1,Double(min(j,count-j-1))/220))
+                p[first+j]+=x*(Float(0.15*sin(Double(j)*omega))-p[first+j])
+            }
+        }
+        var side=SongSide(dry,120,0,0,nil)
+        side.stem=a.stem;side.instrumentalOnly=true
+        return side
+    }
+
+    private static func attachPitch(_ e:inout Edit)throws {
+        let notes=PitchCues(LeadSheet(voice:[],keys:[
+            LeadNote(start:10.25,end:11.85,midi:60,level:0.11,confidence:1,curve:[0,0,0])
+        ]),at:e.start,beat:e.a.beat,part:.keys,aCents:e.a.cents,bCents:e.b.cents)
+        guard let excerpt=PitchDSP.excerpt(e.b.pcm,first:Int(e.hit*rate),count:Int(8*e.b.beat*rate)),
+              let line=LeadSheet(voice:[],keys:BackingRiff.follow(excerpt,origin:e.hit))
+                  .phrase(at:e.hit,beat:e.b.beat),
+              let plan=notes.fit(line,hit:e.hit,beat:e.b.beat,ending:e.beats) else {
+            throw BuildFailure("No single-cue test plan")
+        }
+        e.pitchPlan=plan
+    }
+
     private static func pitchTarget(_ b:SongSide)->SongSide {
         let original=b.pcm,n=Int(original.frameLength),copy=make(n)
         let p=copy.floatChannelData!,first=Int(18*rate)
@@ -213,19 +242,34 @@ import AVFoundation
             for i in 0..<(4*size) {
                 let hz=440*exp2(Double(notes[i/size]-69)/12)
                 let envelope=min(1,Double(min(i%size,size-1-i%size))/170)
-                p[c][first+i]=Float(0.19*envelope*sin(Double(i%size)*2*pi*hz/rate))
+                // A pilot only on B distinguishes the actual recording
+                // from a pad performing the same pitch at the same time.
+                let pilot=0.018*sin(Double(i)*2*pi*5193/rate)
+                p[c][first+i]=Float(envelope*(0.19*sin(Double(i%size)*2*pi*hz/rate)+pilot))
             }
         }
-        return SongSide(copy,120,0,0,nil)
+        var side=SongSide(copy,120,0,0,nil)
+        side.instrumentalOnly=true;side.pitchPart = .keys
+        return side
     }
 
     private static func pitchCheck(_ e:Edit,_ audio:AVAudioPCMBuffer)throws {
-        guard let show=PitchPerformance.read(audio),show.measured,show.sample=="Vocal",
-              show.taps.count==12,show.taps.map(\.at)==[4,5.5,6,8,8.75,9.5,10,11.5,12,13,14,15],
-              show.active(3.8)==nil,show.active(4.1)==show.taps.first?.pad,show.active(16)==nil,
-              show.next(3.5)==show.taps.first?.pad,EnvelopeTiming.voiceOut(e)==4,
+        guard let show=PitchPerformance.read(audio),show.measured,show.sample=="Keys",show.singleCue,show.reference==4,
+              show.taps.count==4,show.span==4,
+              show.taps.enumerated().allSatisfy({abs($0.element.at-Double(12+$0.offset))<0.06 &&
+                abs($0.element.gate-1)<0.08}),
+              show.active(11.8)==nil,show.active(12.1)==show.taps.first?.pad,show.active(16)==nil,
+              show.next(11.5)==show.taps.first?.pad,EnvelopeTiming.voiceOut(e)==4,
               try JSONDecoder().decode(PitchPerformance.self,from:JSONEncoder().encode(show))==show
         else{throw BuildFailure("Missing pad score or phrase timing")}
+        guard show.call==nil,
+              show.section(at:8.75,beats:e.beats)=="DRUMS",
+              show.section(at:12.75,beats:e.beats)=="PADS",
+              tone(audio,0,5193,8*e.unit+0.06,0.21)<0.001,
+              tone(audio,0,5193,12*e.unit+0.06,0.21)<0.001,
+              tone(audio,0,5193,16*e.unit+0.06,0.21)>0.008 else{
+            throw BuildFailure("Incoming hook leaked before the landing")
+        }
         let notes=[60,64,67,64]
         var weakest=1.0
         for (i,tap) in show.taps.suffix(4).enumerated() {
@@ -239,9 +283,9 @@ import AVFoundation
             }
             weakest=min(weakest,correct)
         }
-        guard PitchBar.measured({ _ in (48,0.90) })==nil,
-              PitchBar.measured({ t in (t<2 ? 48:60,0.90) })==nil,
-              PitchBar.measured({ _ in nil })==nil else{throw BuildFailure("Invented a melody")}
+        guard LeadSheet(voice:[],keys:[]).phrase(at:0,beat:e.b.beat)==nil else{
+            throw BuildFailure("Invented notes in silence")
+        }
         let release=Int((e.beats*e.unit*rate).rounded())
         for c in 0...1 {
             let raw=e.b.pcm.floatChannelData![c],pcm=audio.floatChannelData![c]
@@ -254,10 +298,135 @@ import AVFoundation
         print("Pitch Play",show.taps.count,"stabs • weakest matched note",weakest)
     }
 
+    /// A real pickup, repeated pitch with a deliberate rest, long held
+    /// note, and a syncopation. The reference times do not lie on the
+    /// half-beat grid. Check the printed pad score AND the sound it drives.
+    private static func irregular(_ a:SongSide)throws {
+        let expected:[(Int,Double,Double)]=[(62,0.13,0.24),(64,0.55,0.16),(64,0.87,0.54),
+            (67,1.53,0.27),(66,2.17,0.95),(62,3.39,0.52)]
+        let clip=make(Int(12*rate))
+        let p=clip.floatChannelData!
+        for (key,t,len) in expected {
+            let f=440*exp2(Double(key-69)/12)
+            let first=Int(((2+t)*rate).rounded()),size=Int((len*rate).rounded())
+            for i in 0..<size {
+                let env=min(1,Double(i)/110,Double(size-1-i)/110)
+                let x=Float(0.22*env*sin(2*pi*f*Double(i)/rate))
+                p[0][first+i]=x;p[1][first+i]=x
+            }
+        }
+        var b=SongSide(clip,120,0,0,nil)
+        b.musicalKey="F#m";b.instrumentalOnly=true;b.pitchPart = .keys
+        for speed in [0.963,1,1.046] {
+            var left=pitchSource(a);left.speed=speed;left.locked=true
+            b.speed=speed;b.locked=true
+            guard var edit=Edit(prepared:left,next:b,style:36,exit:18,hit:2) else{throw BuildFailure("Phrase setup")}
+            try attachPitch(&edit)
+            let rendered=try edit.render()
+            guard let score=PitchPerformance.read(rendered),score.taps.count==expected.count,score.span==8 else{
+                throw BuildFailure("Lost a pickup or filled a rest")
+            }
+            for (event,tap) in zip(expected,score.taps) {
+                let at=(tap.at-8)*edit.unit/b.speed,gate=tap.gate*edit.unit/b.speed
+                let f=440*exp2(Double(event.0-69)/12)
+                let sec=tap.at*edit.unit
+                let level=tone(rendered,0,f,sec+0.024,0.095)
+                let held=tone(rendered,0,f,sec+tap.gate*edit.unit-0.119,0.085)
+                guard abs(at-event.1/speed)<0.027,abs(gate-event.2/speed)<0.035,
+                      min(level,held)>0.028 else{throw BuildFailure("Wrong pitch, onset or held length at \(at) \(gate) \(level) \(held)")}
+            }
+            let empty=tone(rendered,0,440*exp2(-5.0/12),8*edit.unit+1.93,0.145)
+            guard empty<0.010 else{throw BuildFailure("Sound in B’s rest")}
+        }
+        let blank=make(Int(12*rate))
+        var noLead=SongSide(blank,120,0,0,nil)
+        noLead.musicalKey="Am"
+        let none=Edit(prepared:a,next:noLead,style:36,exit:18,hit:2)!
+        guard (try? none.render())==nil else{throw BuildFailure("A key signature produced a made-up performance")}
+        print("Incoming phrase • 3 deck speeds, held notes, pickups, rests and refusal on silence passed")
+    }
+
+    /// Simultaneous but unrelated vocals, synth and bass. A single key
+    /// detector on the dry mix would choose the louder singer throughout.
+    private static func parts()throws {
+        let width=0.47
+        let voice=make(Int(rate*9)),keys=make(Int(rate*9)),low=make(Int(rate*9))
+        func strike(_ pcm:AVAudioPCMBuffer,_ pitch:Double,_ beat:Double,_ length:Double,_ level:Double) {
+            let t=Int((rate*width*beat).rounded()),n=Int((rate*width*length).rounded())
+            let omega=2*pi*440*exp2((pitch-69)/12)/rate
+            for j in 0..<n {
+                let env=min(1,Double(min(j,n-1-j))/132)
+                let x=Float(sin(Double(j)*omega)*level*env)
+                pcm.floatChannelData![0][t+j]+=x;pcm.floatChannelData![1][t+j]+=x
+            }
+        }
+        let attacks=[0.0,0.76,1.5,2.248,3,3.51,4,4.75,5.5,6.25,7.017,7.50]
+        let roots=[58,61,58,61]
+        let subs=[30,35,35,30,32,32]
+        for bar in [0,8] {
+            for i in 0..<8 {strike(voice,Double(71-i%4),Double(bar+i),0.85,0.30)}
+            for (i,t) in attacks.enumerated() {
+                let note=Double(roots[i/3])
+                strike(keys,note,t+Double(bar),0.34,0.10)
+                strike(keys,66,t+Double(bar),0.34,0.14)
+            }
+            for (i,t) in [1.5,2.5,3.5,5.5,6.5,7.5].enumerated() {
+                strike(low,Double(subs[i]),t+Double(bar),0.42,0.20)
+            }
+        }
+        let s=LeadSheet(voice:LeadTracker.follow(voice),keys:BackingRiff.follow(keys),
+                        bass:BackingRiff.follow(low,bass:true))
+        guard let riff=s.phrase(at:0,beat:width),riff.part == .keys,
+              let sub=s.phrase(at:0,beat:width,part:.bass),sub.part == .bass,
+              !s.voice.isEmpty,riff.notes.count==attacks.count,sub.notes.map(\.key)==subs,
+              LeadSheet(voice:s.voice,keys:[]).phrase(at:0,beat:width)==nil,
+              LeadSheet(voice:s.voice,keys:s.keys).phrase(at:0,beat:width,part:.bass)==nil,
+              LeadSheet(voice:s.voice,keys:[],bass:s.bass).phrase(at:0,beat:width)==nil else {
+            throw BuildFailure("Confused the backing riff, bass or vocal")
+        }
+        for (i,n) in riff.notes.enumerated() {
+            guard n.key==roots[i/3],n.chord.isEmpty,
+                  abs(n.start-attacks[i]*width)<0.023,abs(n.length-0.34*width)<0.032 else{
+                throw BuildFailure("Missed a backing chord at \(i) • \(n.key) \(n.chord) \(n.start)")
+            }
+        }
+        let upper=PitchCues(captured:58,duration:0.5,part:.keys,shift:0,beat:width)
+        let lower=PitchCues(captured:30,duration:0.5,part:.bass,shift:0,beat:width)
+        guard let score=upper.fit(riff,hit:0,beat:width,ending:8),
+              let bass=lower.fit(sub,hit:0,beat:width,ending:8),
+              bass.register==0,score.taps.map(\.pad)==[4,4,4,7,7,7,4,4,4,7,7,7] else{
+            throw BuildFailure("Incorrect pad assignment or bass register")
+        }
+        let source=make(Int(rate*0.50)),subSource=make(Int(rate*0.50))
+        strike(source,58,0,0.97,0.17);strike(subSource,30,0,0.97,0.17)
+        guard let keysBank=score.bank(source),let bassBank=bass.bank(subSource),
+              let demo=score.audition(keysBank,beat:width),
+              let other=bass.audition(bassBank,beat:width) else{
+            throw BuildFailure("No pitch rehearsal")
+        }
+        for (i,tap) in score.taps.enumerated() {
+            let base=Double(roots[i/3])
+            let start=tap.at*width+0.018
+            guard tone(demo,0,440*exp2((base-69)/12),start,0.105)>0.024,
+                  tone(demo,0,440*exp2(-3.0/12),start,0.105)<0.014 else{
+                throw BuildFailure("Expected only the moving part on pad \(tap.pad+1)")
+            }
+        }
+        for (tap,key) in zip(bass.taps,subs) {
+            let hz=440*exp2(Double(key-69)/12)
+            guard tone(other,0,hz,tap.at*width+0.018,0.138)>0.055 else{
+                throw BuildFailure("Bass fundamental is missing on pad \(tap.pad+1)")
+            }
+        }
+        print("Backing parts • 12 single-cue strikes, 6 offbeat bass hits, independent vocal and no cross-part fallback passed")
+    }
+
     private static func prints(_ a:SongSide,_ input:SongSide,_ report:Bool)throws {
         for k in moveNames.indices where renderedMove(k) && !liveExchange(k) && k != 16 {
             let b=k==PitchArrange.style ? pitchTarget(input):input
-            guard let e=Edit(prepared:a,next:b,style:k,exit:18,hit:18) else{throw BuildFailure("Cannot plan "+moveNames[k])}
+            let left=k==PitchArrange.style ? pitchSource(a):a
+            guard var e=Edit(prepared:left,next:b,style:k,exit:18,hit:18) else{throw BuildFailure("Cannot plan "+moveNames[k])}
+            if k==PitchArrange.style {try attachPitch(&e)}
             let then=ProcessInfo.processInfo.systemUptime
             let audio=try e.render()
             let ms=1000*(ProcessInfo.processInfo.systemUptime-then)
@@ -309,6 +478,8 @@ import AVFoundation
         try loops()
         try pads()
         try prints(a,b,report)
+        try irregular(a)
+        try parts()
         let burst=make(44100),ch=burst.floatChannelData!
         for i in 10000...10500 {ch[0][i]=1.8;ch[1][i] = -0.63}
         EnvelopeSafety.apply(burst)

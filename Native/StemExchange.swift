@@ -8,11 +8,12 @@ struct StemPhrasing {
     var voiceTurn:Double
     var answer=2.0
     var lateFill=false
+    private var drumOwnership=[Double]()
     var routine:PairRoutine?
     init(_ kind:Int){
         voiceTurn=kind==33 ? -4:kind==32 ? 4:0
     }
-    init(_ edit:Edit){
+    init(_ edit:Edit,lyrics:(VocalPhrases,VocalPhrases)?=nil){
         self.init(edit.kind)
         routine=edit.routine
         if let routine {voiceTurn=routine.voice}
@@ -25,7 +26,8 @@ struct StemPhrasing {
         // Prefer an empty seam on both isolated voices to a precise but
         // destructive switch on a word. Do not cut into the next phrase.
         let guardSteps=routine==nil ? 16:4
-        for step in -guardSteps...guardSteps {
+        if let turn=edit.singerTurn {voiceTurn=turn}
+        else {for step in -guardSteps...guardSteps {
             let at=preferred+Double(step)/8
             let x=left+at*a.beat,y=right+at*b.beat
             // Weight the lost half of each syllable separately. A singer
@@ -36,9 +38,14 @@ struct StemPhrasing {
             let held=va.voiced(x-0.19,x)*va.voiced(x,x+0.19)
             let clipped=vb.voiced(y-0.19,y)*vb.voiced(y,y+0.19)
             let grid=step%8==0 ? 0.0:step%4==0 ? 0.035:0.08
-            let cost=drop+miss+0.4*(held+clipped)+abs(at-preferred)*0.24+grid
+            var cost=drop+miss+0.4*(held+clipped)+abs(at-preferred)*0.24+grid
+            if let (out,into)=lyrics {
+                let old=out.lyricEdge(x-0.065*a.beat),new=into.lyricEdge(y+0.015*b.beat)
+                if old.breaksLine {cost+=old.cut ? 6:3.5}
+                if new.breaksLine {cost+=new.cut ? 6:3.5}
+            }
             if cost<best {voiceTurn=at;best=cost}
-        }
+        }}
         guard let graph=b.bassMap else{return}
         var early=0.0,late=0.0
         for j in 0..<8 {
@@ -48,6 +55,45 @@ struct StemPhrasing {
         }
         answer=early>late*1.15 ? 4:2
         lateFill=graph.sample(right-0.45*b.beat).hats>graph.sample(right-1.45*b.beat).hats
+        guard edit.kind==32,routine==nil,let previous=a.bassMap else{return}
+        // Decide who can supply the next kick before handing that lane to
+        // the new record. The handoff can move on either side of the pivot
+        // without moving a single vocal, snare fill or bass cue on the grid.
+        func drums(_ map:BassMap,_ t:Double,_ beat:Double)->Double {
+            var peak=0.0,air=0.0
+            for i in 0..<8 {
+                let p=map.sample(t+Double(i)*beat/8)
+                peak=max(peak,p.kick)
+                air=max(air,p.hats)
+            }
+            return min(1,0.80*peak+0.25*air)
+        }
+        let half=Int(edit.beats/2)
+        var prior=[Double](),next=[Double]()
+        for i in -half..<half {
+            prior.append(drums(previous,left+Double(i)*a.beat,a.beat))
+            next.append(drums(graph,right+Double(i)*b.beat,b.beat))
+        }
+        for i in 0..<(2*half) {
+            let j=min(i+1,2*half-1)
+            let old=0.68*prior[i]+0.32*prior[j],new=0.68*next[i]+0.32*next[j]
+            // Ignore ornamental ghost notes. A definite rest next to a
+            // playing kit needs support. Avoid switching on equal evidence.
+            let contrast=clamp((abs(old-new)-0.21)/0.38)
+            let reserve=clamp((0.59-min(old,new))/0.39)
+            let weight=contrast*reserve
+            drumOwnership.append(old>new ? -weight:weight)
+        }
+    }
+
+    func relay(_ proposed:Double,_ z:Double)->Double {
+        guard !drumOwnership.isEmpty else{return proposed}
+        let count=Double(drumOwnership.count)
+        let x=clamp(z+0.94,0,count-1),i=Int(x)
+        let u=clamp((x-Double(i)-0.46)/0.54)
+        let a=drumOwnership[i],b=drumOwnership[min(i+1,drumOwnership.count-1)]
+        let mix=(a+(b-a)*u*u*(3-2*u))*clamp((z-1)/1.5)*clamp((count-z-2.5)/2.5)
+        return proposed+(mix>0 ? 1-proposed:proposed)*mix
     }
 }
 
@@ -66,7 +112,7 @@ struct StemBlend {
         var kit:Double,sub:Double,music:Double
         switch kind {
         case 32: // Bring in B's kit under A, then bass, harmony and singer.
-            kit=ramp(-half,-min(3,half*0.25))
+            kit=phrasing.relay(ramp(-half,-min(3,half*0.25)),z)
             sub=ramp(-1.05,0.18)
             music=ramp(-1,half*0.58)
         case 33: // A cappella pickup over the old chord bed.

@@ -17,6 +17,8 @@ kernel void dakitiExposure(constant Drive &u [[buffer(0)]],
              texture2d<float> ink [[texture(6)]],
              constant float &pen [[buffer(1)]],
              constant float &softness [[buffer(3)]],
+             constant float4 &draw [[buffer(4)]],
+             texture2d<float> brush [[texture(7)]],
              uint2 xy [[thread_position_in_grid]]) {
     float2 size=float2(dst.get_width(),dst.get_height());
     float2 uv=(float2(xy)+.5f)/size;
@@ -93,6 +95,9 @@ kernel void dakitiExposure(constant Drive &u [[buffer(0)]],
         film=mix(film+scatter*plunge,night,depth);
         film+=night*(.17f*pickup*(1.-depth)*(rim+.46f*sheen)+.39f*plunge);
         blur*=1.-take;
+    }
+    if(draw.x>0.f) {
+        film=wristPrint(film,brush,q,(1.f-take)*(1.f-.68f*pen*smoothstep(.70f,.85f,uv.y)));
     }
     if(pen>.5f){
         // Warm wax pencil, darkening the film immediately beneath each

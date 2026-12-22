@@ -6,6 +6,8 @@ struct VJShot {
     let seed:Double, beats:Double, end:Double
     var position:Double
     let tail:Double
+    var pad=SIMD4<Float>.zero
+    var bandMix=SIMD4<Float>.zero
     var manual:Bool {id == -1}
 }
 
@@ -23,14 +25,15 @@ extension Stage {
             id=a.at;kind=a.kind;to=a.to
             let d=b.decks[1-to], beat=d.beat/Double(d.speed.rate)
             beats=a.len/beat
+            let latency=clamp(b.decks[to].player.outputPresentationLatency,0,1.5)
             if let e=b.decks[to].edit {
                 beats=e.beats
-                p=b.decks[to].renderPosition/(e.beats*e.unit)
+                p=max(0,b.decks[to].renderPosition-latency*e.b.speed)/(e.beats*e.unit)
             } else if kind==1 || kind==2 {
                 // The decks swap in 45 ms. Keep an echo afterimage for the tail.
                 tail=kind==1 ? beat*1.55:0.18
-                p=(now-a.at)/tail
-            } else {p=(now-a.at)/a.len}
+                p=(now-a.at-latency)/tail
+            } else {p=(now-a.at-latency)/a.len}
         } else if var s=shot,s.tail>0,now<s.end,abs(b.cross-Double(s.to))<0.03 {
             s.position=clamp(1-(s.end-now)/s.tail);shot=s;return s
         } else if b.decks.allSatisfy({$0.running}),b.cross>0.001,b.cross<0.999 {
@@ -59,9 +62,17 @@ extension Stage {
                 StageFilm.prepare(next,at:lead)
             }
             shot=VJShot(id:id,kind:kind,to:to,outgoing:original,incoming:next,
-                        seed:seed,beats:beats,end:id+tail,position:0,tail:tail)
+                        seed:seed,beats:beats,end:id+tail+(tail>0 ? clamp(d.player.outputPresentationLatency,0,1.5):0),position:0,tail:tail)
         }
         shot?.position=clamp(p)
+        // Re-sample the immutable curve at the audible moment. No waiting
+        // on the audio timer or transferring samples to the view.
+        if previewMix==nil,let live=b.exchange,live.to==to,live.edit.kind==kind,!reduced {
+            shot?.bandMix=live.curve.frame(clamp(p)).pictureMix
+        }else{shot?.bandMix = .zero}
+        if kind==PitchArrange.style,let score=(previewPair ?? b.decks[to].edit)?.pitchPerformance {
+            shot?.pad=score.exposure(at:clamp(p)*beats)
+        }
         return shot
     }
 }
@@ -266,13 +277,16 @@ extension VJFrame {
             cut=0.24*smooth(0,0.23)*(1-smooth(0.43,0.54))*(1+sin(phase*2*pi))+smooth(0.44,0.82)
         case 36: // The eight pitch pads open the stage in answering phrases.
             count=8;angle=pi/2
-            let rest=shot.beats<12 ? 0.48:0.24
-            let hit=max(0,phase*2)
-            let step=(floor(hit)+smooth((floor(hit)+0.12)/(shot.beats*2),(floor(hit)+0.7)/(shot.beats*2)))/max(1,shot.beats*2)
-            cut=0.16*p+0.46*step+0.13*smooth(rest,rest+0.04)+0.25*smooth(0.74,0.97)
-            zoom=0.10+0.13*snare
+            let part=Double(shot.pad.w)
+            cut=0.30*smooth(0.18,0.48)+0.22*part+0.48*smooth(0.65,1)
+            zoom=0.045+0.025*Double(shot.pad.y)
         default: // Manual fader / blend: cross a continuous rippling front.
             count=1;zoom=0.11
+        }
+        if shot.bandMix.w>0 {
+            let f=shot.bandMix
+            let audible=0.42*Double(f.x)+0.38*Double(f.y)+0.20*Double(f.z)
+            cut+=(audible-cut)*0.54*envelope
         }
         if cut>=1 {draw(shot.incoming,0);return}
         g.saveGState()

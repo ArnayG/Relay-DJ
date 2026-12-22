@@ -25,15 +25,22 @@ final class StemPreparation {
         if flock(fd,LOCK_SH|LOCK_NB)==0 {flock(fd,LOCK_UN);return false}
         return errno==EWOULDBLOCK
     }
-    static func launch(_ files:[URL],_ booth:Booth,whole:Bool){
+    static func launch(_ targets:[URL],_ booth:Booth,whole:Bool){
         let service=booth.splits
-        guard !files.isEmpty,service.process==nil else{return}
+        guard !targets.isEmpty,service.process==nil else{return}
+        let plan=PreparationBatch(targets,library:booth.library.compactMap(\.file))
+        let files=plan.files
+        if let warning=plan.warning {
+            service.requested.subtract(plan.skipped)
+            booth.message=warning
+            if files.isEmpty {if whole {service.all=false};return}
+        }
         let root=dataRoot.deletingLastPathComponent()
         let python=dataRoot.appendingPathComponent("stems/bin/python")
         let script=root.appendingPathComponent("Tools/prepare_stems.py")
         guard FileManager.default.isExecutableFile(atPath:python.path),FileManager.default.isReadableFile(atPath:script.path) else{
             service.requested.removeAll();service.all=false
-            booth.message="Set up local stems • Tools/transcribe.md";return
+            booth.message="Set up local stems • Tools/analysis-setup.md";return
         }
         let job=Process()
         job.executableURL=python;job.currentDirectoryURL=root
@@ -56,7 +63,7 @@ final class StemPreparation {
                     if task.terminationStatus != 0 && !Self.isProcessing() {
                         for f in files {service.requested.remove(f.path)}
                         booth.message="Stem job stopped • see stem-progress.log"
-                    }
+                    }else if task.terminationStatus==0,let warning=plan.warning {booth.message=warning}
                     service.next=0
                     booth.pollSplits(force:true)
                 }
@@ -79,8 +86,8 @@ extension Booth {
             message="Splitting \(splitCount)/\(localCount) • already running"
             splits.all=true;return
         }
-        StemPreparation.launch(targets,self,whole:true)
         message="Splitting \(splitCount)/\(localCount) songs"
+        StemPreparation.launch(targets,self,whole:true)
     }
     func splitDecks(_ indices:[Int]){
         let waiting=indices.filter{decks.indices.contains($0) && !decks[$0].stems.ready && !loading.contains($0)}

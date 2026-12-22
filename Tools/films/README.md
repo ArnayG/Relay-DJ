@@ -20,6 +20,17 @@ bash Tools/films/setup.sh
 
 The import verifies the soundtrack before and after normalization. It writes a projector copy, measures timing, shot motion, focus and light, and publishes the local catalog last. Match failures leave the original recording available. A successful import never overwrites an existing edit. The log is `.build/films/attach.log`. The importer does not send files to a service.
 
+### Optional hand tracking
+
+The standard video import leaves this extra analysis off. After attaching a local video, check its `videoID` in `.build/films/catalog.json`. With playback and other preparation stopped, build the local Apple Vision tool and process just that ID. This can take time and CPU. It stores body coordinates locally.
+
+```sh
+swiftc -O -j 1 -module-cache-path .build Tools/films/gestures.swift -o .build/films/gesture-probe
+python3 -B Tools/films/gestures.py "YOUR_VIDEO_ID"
+```
+
+A quiet result is normal for distant performers, motion blur and fast cuts. Relaunch the app after the worker finishes. Wrist movement relative to the neck guides the drawing and camera cuts end it. A sweep, a lift and two hands moving apart each produce different marks. The effect stays off when tracking confidence is too low.
+
 ### Output choices
 
 | Select under **Visuals → Outputs** | Result |

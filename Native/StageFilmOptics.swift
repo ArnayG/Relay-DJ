@@ -32,6 +32,23 @@ extension StageFilm {
         p+=dot(p,p.yzx+33.33f);
         return fract((p.x+p.y)*p.z);
     }
+    // One premultiplied ink plate, sampled in the same crop as the
+    // negative. Develop the pigment before the lyric and bloom passes.
+    float3 wristPrint(float3 film,texture2d<float> plate,float2 q,float opacity) {
+        float4 paint=plate.sample(imageLinear,q);
+        float2 cell=floor(q*float2(1040.f,660.f));
+        float absorb=opacity*(.82f+.18f*hash(cell));
+        float3 rgb=paint.rgb*(1.38f+.39f*paint.a);
+        return film*(1.f-.74f*paint.a*absorb)+rgb*absorb;
+    }
+    float handFocus(float2 uv,float4 mark,float aspect) {
+        float2 a=(uv-mark.yz)*float2(aspect,.86f)/max(.10f,mark.w);
+        float head=length(a);
+        float body=length((a-float2(0,.58f))*float2(1.f,.72f));
+        float clear=1.f-smoothstep(.21f,.63f,head);
+        float coat=.52f*(1.f-smoothstep(.16f,1.06f,body));
+        return mark.x*max(clear,coat);
+    }
     struct Field {
         texture2d<float> tiles;
         float4 noise(float2 p) const {

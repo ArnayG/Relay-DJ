@@ -79,6 +79,8 @@ private final class LongProgramCapture {
 // encoder from the audio callback. A long rehearsal need not store video.
 private final class LiveStageProbe {
     private static let dual=CommandLine.arguments.contains("--dual")
+    private static let showPads=CommandLine.arguments.contains("--show-pads")
+    private var pitchPanel:Booth.PrintedPitch?
     private static let panel=1280,height=720
     private static let width=dual ? panel*2:panel
     var letteredFrames:Int {side?.letteredFrames ?? view.letteredFrames}
@@ -143,6 +145,19 @@ private final class LiveStageProbe {
         context.clip(to:view.bounds)
         view.draw(view.bounds)
         context.restoreGState()
+        if let pitchPanel,let booth=view.booth {
+            // Use the booth's own labels and gates from this exact mix.
+            // Only an explicitly requested rehearsal gets the deck inset.
+            context.saveGState()
+            context.translateBy(x:28,y:CGFloat(Self.height)-28)
+            context.scaleBy(x:1.38,y:-1.38)
+            NSGraphicsContext.current=NSGraphicsContext(cgContext:context,flipped:true)
+            box(R(x:0,y:0,width:220,height:215),consoleColor.withAlphaComponent(0.97),4,border)
+            context.translateBy(x:13,y:-269)
+            booth.drawPrintedPitch(pitchPanel,0,0,proof:true)
+            context.restoreGState()
+            NSGraphicsContext.current=NSGraphicsContext(cgContext:context,flipped:false)
+        }
         if let side {
             side.previewTime=view.previewTime
             side.previewPair=view.previewPair
@@ -195,6 +210,10 @@ private final class LiveStageProbe {
                         let p=clamp(local/(edit.unit*edit.beats))
                         view.previewMix=(edit.kind,p)
                         view.previewIncomingTime=edit.incoming(at:local)
+                        if Self.showPads,let score=edit.pitchPerformance {
+                            pitchPanel=local<edit.unit*(edit.beats+2)
+                                ? .init(part:score,beat:local/edit.unit,beats:edit.beats):nil
+                        }
                         b.cross=p
                         if edit.holi || edit.tunak {
                             if p>=0.25 {expectedDive+=1}
@@ -1136,6 +1155,11 @@ extension Booth {
         cross=0;levels()
         shot(self,"PitchStart");try press(170,249)
         try verify(pitchOpen[0],"Pitch Play control")
+        try verify(pad.snapshot(self).decks[0].pitchPart=="riff","Missing backing selector")
+        command("pitchPart",1)
+        try verify(pad.snapshot(self).decks[1].pitchPart=="bass","Bass selection did not reach the Mac")
+        command("pitchPart",0)
+        try verify(pad.snapshot(self).decks[0].pitchPart=="riff","Riff selection did not reach the Mac")
         command("pitchBeats",1)
         command("pitchCapture")
         let bank=pitchPads[0]
@@ -1143,10 +1167,12 @@ extension Booth {
         let snapshot=pad.snapshot(self).decks[0]
         try verify(bank.ready && snapshot.pitchReady==true && snapshot.mode==5,"Mac and iPad disagree")
         try verify(bank.labels.count==8 && Set(bank.shifts).count==8,"Notes missing")
-        print("Pads",bank.labels,"steps",bank.shifts,"target",bank.targetKey,"motif",bank.suggested,"vocal",bank.isolated)
+        try verify(snapshot.pitchReference==bank.shifts.firstIndex(of:0) &&
+                   PitchPage.allCases.contains(where:{$0.steps==bank.shifts}),"Missing reference pad or chromatic page")
+        print("Pads",bank.labels,"steps",bank.shifts,"target",bank.targetKey,"motif",bank.suggested,"source",bank.sourceName)
         shot(self,"PitchBank")
         for i in 0..<8 {
-            if i%2==0 {try press(111+Double(i%4)*49.5,310+Double(i/4)*42)}
+            if i%2==0 {try press(111+Double(i%4)*49.5,356+Double(i/4)*42)}
             else{command("pad",Double(i))}
             pumpFor(0.12){bank.lit != i}
             try verify(bank.lit==i,"Wrong pad \(i)")
@@ -1182,7 +1208,7 @@ extension Booth {
         try verify(!pitchOpen[0],"Leaving Pitch Play")
         setAssist()
         command("mode",5)
-        shot(self,"PitchManual");try press(245,412)
+        shot(self,"PitchManual");try press(245,451)
         try verify(!bank.ready,"Clear did not clear")
         try recorder.stop("PitchPlay")
         try verify(stereoPeak(recorder.pcm)>0.003,"No recorded pad output")
@@ -1926,6 +1952,72 @@ extension Booth {
         guard failures==0 else{throw BuildFailure("Clip batch needs review")}
     }
 
+    /// Rehearse the receiving deck through the same tempo graph as the
+    /// live pitch-locked player. Give the DSP its own real input on both
+    /// sides of the splice. The first rendered frame maps to clip frame 0.
+    private func recordedSpeed(_ printed:AVAudioPCMBuffer,edit e:Edit)throws->AVAudioPCMBuffer {
+        let side=e.b
+        // Leave room to hear the full answer after a two-bar pad quote.
+        // This extends only the recording. The deck resumes at the same frame.
+        let tail=e.kind==PitchArrange.style ? max(0,min(Int(side.pcm.frameLength)-e.resumeFrame,Int(8*side.beat*rate))):0
+        var clip=printed
+        if tail>0 {
+            let count=Int(printed.frameLength)
+            guard let full=AVAudioPCMBuffer(pcmFormat:stereo,frameCapacity:AVAudioFrameCount(count+tail))
+            else{throw BuildFailure("Cannot extend the pitch rehearsal")}
+            full.frameLength=full.frameCapacity
+            for c in 0...1 {
+                let p=full.floatChannelData![c]
+                p.update(from:printed.floatChannelData![c],count:count)
+                (p+count).update(from:side.pcm.floatChannelData![c]+e.resumeFrame,count:tail)
+            }
+            clip=full
+        }
+        if e.onDeck || (abs(side.speed-1)<1e-6 && side.shift==0) {return clip}
+        let speed=DeckTempo(),engine=AVAudioEngine(),player=AVAudioPlayerNode()
+        engine.attach(player)
+        speed.connect(engine,from:player,to:engine.mainMixerNode,format:stereo)
+        speed.setLock(side.locked);speed.shift=side.shift;speed.rate=Float(side.speed)
+        let block=1024,warm=8192
+        try engine.enableManualRenderingMode(.offline,format:stereo,maximumFrameCount:AVAudioFrameCount(block))
+        try engine.start()
+        defer{engine.stop()}
+        let raw=Int(clip.frameLength)
+        let silence=Int((speed.latency*rate).rounded())
+        let head=Int((Double(warm)*side.speed).rounded())
+        let n=Int((Double(raw)/side.speed).rounded()),extra=min(12288,Int(side.pcm.frameLength)-e.resumeFrame-tail)
+        guard n>0,extra>=0,head>0,
+              let prepared=AVAudioPCMBuffer(pcmFormat:stereo,frameCapacity:AVAudioFrameCount(head+raw+12288)),
+              let chunk=AVAudioPCMBuffer(pcmFormat:stereo,frameCapacity:AVAudioFrameCount(block)),
+              let output=AVAudioPCMBuffer(pcmFormat:stereo,frameCapacity:AVAudioFrameCount(n)) else{
+            throw BuildFailure("Cannot allocate tempo rehearsal")
+        }
+        prepared.frameLength=prepared.frameCapacity;output.frameLength=output.frameCapacity
+        for c in 0...1 {
+            let p=prepared.floatChannelData![c]
+            for i in 0..<head {p[i]=clip.floatChannelData![c][min(raw-1,head-i)]}
+            (p+head).update(from:clip.floatChannelData![c],count:raw)
+            (p+head+raw).update(from:side.pcm.floatChannelData![c]+e.resumeFrame+tail,count:extra)
+            (p+head+raw+extra).update(repeating:0,count:12288-extra)
+        }
+        player.scheduleBuffer(prepared);player.play()
+        var cursor = -warm-silence,retries=0
+        while cursor<n {
+            let amount=min(n-cursor,block)
+            let status=try engine.renderOffline(AVAudioFrameCount(amount),to:chunk)
+            if status == .cannotDoInCurrentContext && retries<3 {retries+=1;continue}
+            let actual=Int(chunk.frameLength),skip=max(0,-cursor)
+            guard status == .success,actual>0,actual<=amount else{throw BuildFailure("Unable to print the incoming deck")}
+            if actual>skip {
+                for c in 0...1 {
+                    (output.floatChannelData![c]+(cursor+skip)).update(from:chunk.floatChannelData![c]+skip,count:actual-skip)
+                }
+            }
+            cursor+=actual;retries=0
+        }
+        return output
+    }
+
     /// Record the desk planner's actual two-channel mix, including any
     /// stretched loop and the receiving deck's tempo-locked release.
     private func opticalRehearsal(_ target:Track,move:Int,name:String,fraction:Double)throws {
@@ -1953,16 +2045,23 @@ extension Booth {
         b.position=hints.drop ?? b.position
         func vocal(_ i:Int)->[Word] {displayLines(decks[i].track.index)?.flatMap(\.words) ?? []}
         var request=EditRequest(source:a,incoming:b,style:move,match:match,entries:hints,wordsA:vocal(0),wordsB:vocal(1))
-        guard var edit=request.plan(),edit.kind==move,
-              edit.onDeck || (abs(b.speed-1)<0.0001 && b.shift==0)
+        guard var edit=request.plan(),edit.kind==move
         else{throw BuildFailure("No safe matching edit. "+request.message)}
-        let clip=try edit.onDeck ? edit.renderExchange():edit.render()
+        let printed=try edit.onDeck ? edit.renderExchange():edit.render()
+        let clip=try recordedSpeed(printed,edit:edit)
         if changingTempo {
-            guard let kit=DrumSource.read(clip) else{throw BuildFailure("No prepared drum transfer for the selected points")}
+            guard let kit=DrumSource.read(printed) else{throw BuildFailure("No prepared drum transfer for the selected points")}
             edit.drumSource=kit
             print("Incoming kit",kit,"exit BPM",decks[0].track.bpm,"entry BPM",target.bpm)
         }
-        if move==PitchArrange.style {edit.pitchPerformance=PitchPerformance.read(clip)}
+        if move==PitchArrange.style {
+            guard let score=PitchPerformance.read(printed),score.valid,score.measured else{
+                throw BuildFailure("The pitch rehearsal needs a measured melody")
+            }
+            edit.pitchPerformance=score
+            print("Pitch score",score.lead ?? "saved",score.taps.count,"notes",score.span ?? 4,
+                  "beats on B",edit.hit,"at",60*b.speed/b.beat,"BPM",b.shift,"semitones")
+        }
         let lead=Int(6*rate),point=Int((edit.start*rate).rounded()),size=Int(clip.frameLength)
         guard point>lead,point+1024<Int(a.pcm.frameLength),
               let output=AVAudioPCMBuffer(pcmFormat:stereo,frameCapacity:AVAudioFrameCount(lead+size))

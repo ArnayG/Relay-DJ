@@ -9,6 +9,6 @@ for file in Native/*.swift; do
 done
 swiftc -O -j 2 -parse-as-library -module-cache-path .build \
     "${sources[@]}" Requests/*.swift iPadController/Shared.swift iPadController/PadWire.swift \
-    Tools/check-controls.swift Tools/check-performance.swift Tools/check-envelopes.swift \
+    Tools/check-controls.swift Tools/check-performance.swift Tools/check-films.swift Tools/check-envelopes.swift \
     -o .build/check-envelopes
 .build/check-envelopes "$@"

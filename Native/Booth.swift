@@ -79,7 +79,7 @@ class Booth:NSView {
     var stagePassages=[Int:[Caption]](),romanPassages=[Int:[Caption]]()
     var romanCaptions=[Int:[Caption]](),romanWords=[Int:[Word]]()
     var romanScript=UserDefaults.standard.object(forKey:"booth.romanScript") as? Bool ?? true
-    var transcripts=[Int:[Word]]()
+    var transcripts=[Int:[Word]](),wordTimelines=[Int:WordTimeline]()
     let sampler=Sampler()
     let pitchPads=[PitchPlay(),PitchPlay()]
     let recorder=Recorder()

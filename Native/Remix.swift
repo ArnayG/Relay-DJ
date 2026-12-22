@@ -22,7 +22,7 @@ let moveSteps=[
     "Lift last lyric → throw to delay","New vocal first → swap backing",
     "New drums → trade bass → release the old lead","Next hook over old chords → reveal the band",
     "Bassline answers → original groove → trade","Trade drum hits → eighth notes → full kit",
-    "Sample A → play B’s notes on pads → land on B"
+    "Sample A → hear B’s hook → answer on pads → land on B"
 ]
 
 func renderedMove(_ n:Int)->Bool {(3...9).contains(n) || (16..<moveNames.count).contains(n)}
@@ -40,6 +40,11 @@ struct SongSide {
     var position:Double
     var speed:Double,shift=0,locked=false
     var preferredEntry:Double?
+    // Freeze the target with the edit so changing the pad selector cannot
+    // retune an armed handoff or alter the default of a saved print.
+    var pitchPart=LeadPhrase.Part.selected
+    var heardFrom=0.0
+    var instrumentalOnly=false
     var musicalKey:String?
     var stem:VocalStem?
     var bassMap:BassMap?
@@ -53,6 +58,7 @@ struct SongSide {
     }
     init(_ d:Deck){
         pcm=d.buffer;beat=d.beat;grid=d.grid;position=d.position
+        heardFrom=max(0,d.running ? min(d.position,d.start):d.position)
         musicalKey=d.track.tags?.key
         stem=d.track.stem;bassMap=d.track.bassMap;knobs=MixerFrame.Knobs(d.knobs);level=d.volume
         speed=Double(d.speed.rate);locked=d.keyLock;shift=d.speed.shift;map=d.phrases;known=d.track.bpm>0
@@ -68,9 +74,13 @@ struct Edit {
     let bars:Int
     var bassMatch:BassMatch?
     var loopVocalMask:LoopVocalMask?
+    var singerTurn:Double?
     var routine:PairRoutine?
     var drumSource:DrumSource?
     var pitchPerformance:PitchPerformance?
+    // A prepared choice freezes the exact attack and pad order even if the
+    // performer changes the backing selector while this mix is armed.
+    var pitchPlan:PitchFingering?
     var tunak=false,holi=false
     var pivot:MetricPivot? {kind==19 ? MetricPivot(b.beat/unit):nil}
     var beats:Double {Double(bars*4)}
@@ -90,6 +100,11 @@ struct Edit {
     func incoming(at t:Double)->Double {
         let before=t-beats*unit
         if holi {return hit+before}
+        if kind==PitchArrange.style,before<0,let span=pitchPerformance?.span {
+            let answer=before+Double(span)*unit
+            if answer<0,let call=pitchPerformance?.call {return hit+max(0,t-call*unit)}
+            return hit+max(0,answer)
+        }
         if kind==29 && before<0 {
             let z=t/unit
             if (2..<4).contains(z) || (5..<6).contains(z) {return hit+max(0,hookOffset(z))*unit}
@@ -199,9 +214,16 @@ struct Edit {
         case 35:return x<beats/2-2 ? "Answer on drums":x<beats/2 ? "Eighth-note chase":"Full kit"
         case 36:
             if x<4 {return "Catch a note from A"}
-            if x<beats-8 {return "Call on the pads"}
-            if x<beats-4 {return "Syncopated reply"}
-            return pitchPerformance?.measured==false ? "Resolve in B’s key":"Play B’s riff"
+            let phrase=Double(pitchPerformance?.span ?? 8)
+            if x<beats-phrase {
+                if let call=pitchPerformance?.call,x>=call {return "Hear B’s hook"}
+                return "Bring in B’s drums"
+            }
+            switch pitchPerformance?.lead {
+            case "riff":return "Play B’s synth riff"
+            case "bass":return "Play B’s bassline"
+            default:return "Play the saved pads"
+            }
         case 16:
             if let bassMatch {
                 if x<Double(bassMatch.period) {return "Catch \(bassMatch.period) beats • \(Int(bassMatch.rhythm*100))% rhythm"}
@@ -263,7 +285,7 @@ struct Edit {
         let protectVoice=(kind==6 || kind==PitchArrange.style || fallback) && a.stem != nil
         let voices=stemMove(kind) ? try VocalExcerpts(self,offset:offset,amount:amount,correction:correction):
             protectVoice ? try? VocalExcerpts(self,offset:offset,amount:amount,correction:correction):nil
-        let pitch=kind==PitchArrange.style ? try PitchTransition(self,landing:landing,voice:voices):nil
+        let pitch=kind==PitchArrange.style ? try PitchTransition(self,landing:landing):nil
         pitch?.performance.mark(clip)
         let cutoff=EnvelopeTiming.voiceOut(self)
         defer {withExtendedLifetime((region,voices,pads,pitch)){}}
@@ -337,17 +359,19 @@ struct Edit {
                 var neighbor=0.0,splice=0.0
                 switch kind {
                 case 36:
-                    // Let the original phrase finish before the first tap.
-                    // Leave the kit audible, make space through the mids,
-                    // then open the low end for the incoming bassline.
-                    let clear=smooth((z-3.83)/0.32)
-                    let reveal=smooth((z-4)/max(1,beats-5))
+                    let clear=smooth((z-3.85)/0.30)
+                    let keep=n>=noteStart && n<landing ? Double(pitch?.retain[n-noteStart] ?? 1):1
                     minusA=clear
-                    midA=1-clear*((voxA==nil ? 0.44:0.20)+0.22*reveal)
-                    hpA=0.11*clear+0.26*reveal+0.47*smooth((1.10-remaining)/1.05)
-                    ga=(1-0.045*clear)*smooth(remaining/0.16)
-                    wet=0.13*smooth((1.24-remaining)/0.23)*smooth(remaining/0.48)
-                    feedbackGain=0.25;tailDamping=0.41
+                    let padTime=remaining-Double(pitch?.performance.span ?? 8)
+                    let solo=smooth((0.22-padTime)/0.37)*smooth(remaining/1.1)
+                    midA=1-clear*(voxA==nil ? 0.56:0.23)-0.33*solo
+                    hpA=0.055*clear+0.40*(1-keep)+0.23*smooth((0.72-remaining)/0.61)
+                    if pitch?.performance.lead=="bass" {
+                        // Leave the low end to the sampled bass during its solo.
+                        let opening=pitch?.performance.call ?? (beats-Double(pitch?.performance.span ?? 8))
+                        hpA=max(hpA,0.91*smooth((z-opening+0.42)/0.43))
+                    }
+                    ga=keep*smooth(remaining/0.105)
                 case 24:
                     // A platter is pulled backwards in a single motion. Integrate
                     // its speed so there is no jump at the direction reversal.

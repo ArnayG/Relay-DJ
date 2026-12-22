@@ -7,7 +7,7 @@ import Foundation
         defer {try? FileManager.default.removeItem(at:path)}
         let raw=[
             Word(word:"a",start:0.2,end:0.3,confidence:0.1),
-            Word(word:"one",start:1,end:1.5,confidence:0.94),
+            Word(word:"one",start:1,end:1.5,confidence:0.94,line:14),
             Word(word:"two",start:1.5,end:2,confidence:0.8),
             Word(word:"three",start:2.1,end:2.5,confidence:0.95)
         ]
@@ -36,6 +36,7 @@ import Foundation
         for key in ["VDJ","VOCALS"] {
             let result=map.apply(key,raw:raw,keeping:kept)
             precondition(result.map(\.start)==[1.05,1.63,2.1] && result.map(\.end)==[1.63,2,2.5])
+            precondition(result.first?.line==14)
             precondition(result.map(\.word)==kept.map(\.word) && result.map(\.confidence)==kept.map(\.confidence))
             let twice=map.apply(key,raw:[raw[0]]+result,keeping:result)
             precondition(twice.map(\.start)==result.map(\.start))

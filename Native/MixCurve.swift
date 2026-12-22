@@ -53,6 +53,18 @@ struct MixerFrame {
     var outLevel:Double,inLevel:Double
     var loopAmount=0.0
     var lanes:StemBlend?
+    // Estimated incoming power by band for the stage only. Keep this out
+    // of the audio timer. Low, singer/mids, kit/highs and an availability flag.
+    var pictureMix:SIMD4<Float> {
+        let a=cos(clamp(x)*Double.pi/2)*outLevel,b=sin(clamp(x)*Double.pi/2)*inLevel
+        func share(_ dial:Int,_ lane:Int)->Float {
+            let first=a*(lanes?.out[lane] ?? 1)*pow(10,MixerEQ.gainDB(out[dial])/20)
+            let second=b*(lanes?.into[lane] ?? 1)*pow(10,MixerEQ.gainDB(into[dial])/20)
+            let sum=first*first+second*second
+            return Float(sum>0.0001 ? clamp(second*second/sum):clamp(x))
+        }
+        return SIMD4(share(2,2),share(1,0),share(0,1),1)
+    }
     func write(to decks:[Deck],destination:Int) {
         for i in 0...1 {
             let values=i==destination ? into:out
@@ -74,7 +86,7 @@ struct ExchangeCurve {
     var from=0.0
     var bassMatch:BassMatch?
     var phrasing:StemPhrasing
-    private var voices=0.0,sharedBass=0.0
+    private var voices=0.0,sharedBass=0.0,kickConflict=0.0
     private var reply:BassReply?
 
     // A two-beat hole can happen before or after the vocal handoff.
@@ -85,7 +97,8 @@ struct ExchangeCurve {
         let start,end:Double
         let pickup:Bool
         init?(_ edit:Edit) {
-            guard edit.kind==3,edit.beats>=16,let a=edit.a.map,let b=edit.b.map else{return nil}
+            guard [3,17,23].contains(edit.kind),edit.beats>=16,
+                  let a=edit.a.map,let b=edit.b.map else{return nil}
             let count=Int(edit.beats),mid=count/2
             if let gap=BassPickup(edit.a,start:edit.start,beats:count),
                gap.hasDownbeat(edit.b,at:edit.hit-Double(count-gap.start)*edit.b.beat) {
@@ -126,6 +139,19 @@ struct ExchangeCurve {
             let old=a.map?.bass(at:edit.start+(beats/2-2)*a.beat,beats:4) ?? 0
             let next=b.map?.bass(at:edit.hit-(beats/2+2)*b.beat,beats:4) ?? 0
             sharedBass=clamp(min(old,next))
+            // The last old kick and the arriving kick determine how long
+            // the subs can safely share space. Read cached envelopes once.
+            kickConflict=sharedBass
+            if kind==3,let left=a.bassMap,let right=b.bassMap {
+                let x=edit.start+(beats/2-1)*a.beat,y=edit.hit-beats/2*b.beat
+                var oldKick=0.0,newKick=0.0
+                for n in 0..<4 {
+                    let u=Double(n)/12
+                    oldKick=max(oldKick,left.sample(x+u*a.beat).kick)
+                    newKick=max(newKick,right.sample(y+u*b.beat).kick)
+                }
+                kickConflict=clamp(0.42*sharedBass+0.58*min(oldKick,newKick))
+            }
         }
         outgoing=edit.a.knobs;incoming=edit.b.knobs
         levelA=edit.a.level;levelB=edit.b.level
@@ -169,41 +195,25 @@ struct ExchangeCurve {
             let retire=rise(beats*0.54,beats*0.88)
             x=0.30*air+0.40*rise(beats*0.19,beats*0.81)+0.30*retire
             highs=0.55*air+0.45*rise(beats*0.34,beats*0.82)
-            let span=long ? min(8,beats*0.21):min(3.8,max(1.4,beats*0.09))
+            let span=long ? min(8,beats*0.21):min(6,beats*0.205)
             if long {
                 let focus=0.08+0.58*sharedBass
                 lows=(1-focus)*rise(mid-span,mid+span)+focus*swap
             }else{
-                let pre=0.24-0.12*sharedBass
-                lows=pre*rise(mid-span,mid-0.36)+(1-pre)*swap
+                // A gradual setup is audible for at least three beats.
+                // Two hard kicks require a tighter final handoff. Sparse
+                // basslines trade across most of the bar. Finish just
+                // before B's downbeat, so the incoming attack stays intact.
+                let prepare=0.36-0.18*kickConflict
+                let tail=min(span*0.84,2.68-1.72*kickConflict)
+                lows=prepare*rise(mid-span,mid-0.48)+(1-prepare)*rise(mid-tail,mid-0.035)
             }
             // Busy sung sections get a concise handoff. Instrumentals can
             // trade harmony more gradually without masking a lyric.
             let width=0.48+(1-voices)*beats*(long ? 0.225:0.155)
             mids=rise(mid-width,mid+width)
             filterB=0.36*(1-rise(0.08*beats,mid-span))
-            filterA=0.47*rise(mid+span,beats*0.84)
-            if let r=reply {
-                let arm=rise(r.start-1.4,r.start-0.15)
-                let on=rise(r.start-0.6,r.start-0.04)
-                let off=rise(r.end-0.6,r.end-0.04)
-                if r.start<mid {
-                    let amount=on*(r.end==mid ? 1:1-off)
-                    x=max(x,(r.pickup ? 0.50:0.45)*arm)
-                    lows+=(1-lows)*amount
-                    if r.pickup {
-                        // Only B's low end answers under A. Keep its
-                        // consonants out until the chosen vocal seam.
-                        filterB = -0.82*(1-rise(mid-0.36,mid+0.14))
-                        highs*=rise(mid-0.36,mid+0.55)
-                        mids=rise(mid-0.30,mid+0.20)
-                    }else{filterB*=1-arm}
-                } else {
-                    x=min(x,0.55+0.45*rise(r.end,r.end+1.4))
-                    lows*=1-on*(1-off)
-                    filterA*=rise(r.end-0.05,r.end+1.2)
-                }
-            }
+            filterA=0.47*rise(mid+span*0.68,beats*0.84)
         case 16 where bassMatch != nil && beats >= 32:
             // 1–2: let A state the unbent motif twice. 3–4: answer with B's
             // hats in two-bar phrases. 5–6: let the isolated pitch glide
@@ -276,6 +286,27 @@ struct ExchangeCurve {
             mids=rise(mid-1.25,mid+0.35)
             highs=0.42*pressure+0.58*swap
         default:break
+        }
+        if let r=reply {
+            let arm=rise(r.start-1.4,r.start-0.15)
+            let on=rise(r.start-0.6,r.start-0.04)
+            let off=rise(r.end-0.6,r.end-0.04)
+            if r.start<mid {
+                let amount=on*(r.end==mid ? 1:1-off)
+                x=max(x,(r.pickup ? 0.50:0.45)*arm)
+                lows+=(1-lows)*amount
+                if r.pickup {
+                    // Only B's low end answers under A. Keep its
+                    // consonants out until the chosen vocal seam.
+                    filterB = -0.82*(1-rise(mid-0.36,mid+0.14))
+                    highs*=rise(mid-0.36,mid+0.55)
+                    mids=rise(mid-0.30,mid+0.20)
+                }else{filterB*=1-arm}
+            } else {
+                x=min(x,0.55+0.45*rise(r.end,r.end+1.4))
+                lows*=1-on*(1-off)
+                filterA*=rise(r.end-0.05,r.end+1.2)
+            }
         }
         x=clamp(x)
         let shape=EnvelopeBands(position:x)

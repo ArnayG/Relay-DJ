@@ -15,9 +15,11 @@ final class PitchPlay {
     private(set) var labels=PitchScale.manual.labels,shifts=PitchScale.manual.shifts
     private(set) var targetKey="Chromatic",suggested=[Int]()
     private(set) var clipStart:Double?
-    private(set) var isolated=false
-    var lit:Int? {voice.lit}
+    private(set) var isolated=false,sourceName="MIX"
+    private var score:PitchFingering?,demoPlaying=false,activeDemo:Int?
     private(set) var preLit:Int?
+    var lit:Int? {rehearsal != nil ? activeDemo:voice.lit}
+    var span:Double {Double(score?.phrase.span ?? 4)}
     private(set) var landing:PitchLanding?
     private(set) var revision:Int?
     private var installed:PitchBank?
@@ -29,37 +31,54 @@ final class PitchPlay {
     private struct Sample {
         let pcm:AVAudioPCMBuffer
         let pitch:Double?
+        var duration:Double {Double(pcm.frameLength)/rate}
+    }
+    private static func prepare(_ sample:Sample,_ scale:PitchScale,_ score:PitchFingering?)->PitchBank? {
+        if let score {return score.bank(sample.pcm)}
+        return PitchDSP.make(sample.pcm,first:0,count:Int(sample.pcm.frameLength),scale:scale)
     }
     func beginGuide(at anchor:Double,beat:Double) {rehearsal=(anchor,beat)}
     func updateGuide(now:Double,phase:Double?) {
-        guard ready,!preparing,!suggested.isEmpty else {preLit=nil;return}
+        guard ready,!preparing,let score else {preLit=nil;activeDemo=nil;return}
+        var t=phase.map{$0-span*floor($0/span)} ?? -1
         if let run=rehearsal {
-            let progress=(now-run.anchor)/run.beat
-            if progress<4 {
-                preLit=PitchGuide.upcoming(suggested,phase:progress,repeatLoop:false)
-                return
-            }
-            rehearsal=nil
+            t=(now-run.anchor)/run.beat
+            if t>=span {stop();return}
+            activeDemo=score.taps.first{$0.at<=t && t<$0.at+$0.gate}?.pad
         }
-        preLit=phase.map{PitchGuide.upcoming(suggested,phase:$0,repeatLoop:true)} ?? suggested.first
+        let next=score.taps.first{$0.at>t+0.02}?.pad
+        preLit=next ?? (rehearsal==nil ? suggested.first:nil)
     }
-    func privatePreview(beat:Double,completion:@escaping (AVAudioPCMBuffer?)->Void) {
-        guard let installed else{completion(nil);return}
-        let line=suggested
+
+    /// Printing one contiguous phrase makes note timing independent of how
+    /// busy the GUI is. One command arms it on the audio clock.
+    func preview(beat:Double,output:Bool,completion:@escaping (AVAudioPCMBuffer?,PitchBank?)->Void) {
+        guard let score,let pads=installed else{completion(nil,nil);return}
         Self.worker.async {
-            let clip=PitchDSP.demo(installed,pads:line,beat:beat)
-            DispatchQueue.main.async {completion(clip)}
+            let pcm=score.audition(pads,beat:beat)
+            var demo:PitchBank?
+            if output,let pcm,let p=pcm.floatChannelData {
+                let frames=(0..<Int(pcm.frameLength)).map{SIMD2<Float>(p[0][$0],p[1][$0])}
+                demo=PitchBank([frames]+Array(repeating:[.zero],count:7),gain:1)
+            }
+            let bank=demo
+            DispatchQueue.main.async {completion(pcm,bank)}
         }
+    }
+    func startDemo(_ bank:PitchBank,delay:Double,now:Double,beat:Double) {
+        demoPlaying=true
+        voice.install(bank,at:mach_absolute_time()+AVAudioTime.hostTime(forSeconds:delay))
+        beginGuide(at:now+delay,beat:beat)
     }
 
     func connect(_ engine:AVAudioEngine,to parent:AVAudioNode,level:ChannelLevel) {
         guard node==nil else{return}
         let render=voice,trim=LevelRamp(level)
-        let source=AVAudioSourceNode(format:stereo) { silent,_,frames,output in
+        let source=AVAudioSourceNode(format:stereo) { silent,time,frames,output in
             let buffers=UnsafeMutableAudioBufferListPointer(output)
             guard buffers.count==2,let l=buffers[0].mData,let r=buffers[1].mData else{return kAudio_ParamError}
             let active=render.fill(l.assumingMemoryBound(to:Float.self),
-                                   r.assumingMemoryBound(to:Float.self),Int(frames))
+                                   r.assumingMemoryBound(to:Float.self),Int(frames),host:time.pointee.mHostTime)
             trim.render(l.assumingMemoryBound(to:Float.self),r.assumingMemoryBound(to:Float.self),Int(frames),active:active)
             silent.pointee=ObjCBool(!active)
             return noErr
@@ -73,18 +92,22 @@ final class PitchPlay {
         guard ready,(0..<8).contains(pad) else{return}
         voice.play(pad)
     }
-    func stop(){voice.play(nil);rehearsal=nil;preLit=nil}
+    func stop(){
+        if demoPlaying {voice.install(installed)}else{voice.play(nil)}
+        demoPlaying=false;rehearsal=nil;activeDemo=nil;preLit=nil
+    }
     func clear(){
         ticket &+= 1
+        demoPlaying=false;activeDemo=nil;score=nil
         voice.install(nil);installed=nil;captured=nil;revision=nil;landing=nil
         privateTicket=nil;rehearsal=nil;preLit=nil;checkAfter=0;transportMarker=nil
-        ready=false;preparing=false;clipStart=nil;isolated=false
+        ready=false;preparing=false;clipStart=nil;isolated=false;sourceName="MIX"
         targetKey="Chromatic";suggested=[]
         labels=PitchScale.manual.labels;shifts=PitchScale.manual.shifts
     }
 
-    /// nil uses isolated vocals on a clearly voiced cue, false always uses
-    /// the original mix, true explicitly requires an isolated vocal.
+    /// AUTO looks for a clean instrumental attack inside the selected
+    /// window. VOX and MIX keep the DJ's own source and exact cue.
     func capture(_ deck:Deck,target:Deck,plan:PitchPlan,at seconds:Double,beats:Double,vocal:Bool?=nil,
                  completion:@escaping (String)->Void) {
         guard !preparing else{completion("Preparing pitch pads…");return}
@@ -96,14 +119,27 @@ final class PitchPlay {
         guard count>=882 else{completion("Choose a longer sample");return}
         let start=Double(first)/rate,end=Double(first+count)/rate
         let stem=track.stem
-        let useVoice=vocal ?? ((stem?.voiced(start,end) ?? 0)>0.30)
+        let part=plan.b.pitchPart
         preparing=true;ticket &+= 1
         let id=ticket
         Self.worker.async {
-            let cut=useVoice ? stem?.excerpt(source,at:first,count:count):nil
-            let useCut=cut.map{PitchDSP.audible($0,first:0,count:count)} ?? false
+            var attack:LeadNote?
+            var cut:AVAudioPCMBuffer?
+            if vocal==true {cut=stem?.excerpt(source,at:first,count:count)}
+            if vocal==nil,let sheet=stem?.lead {
+                let notes=part == .bass ? sheet.bass:sheet.keys
+                if let note=LeadSheet.range(notes,max(0,start-0.035),end).first(where:{
+                    $0.start>=start-0.035 && $0.start+0.1<=end && $0.confidence>=0.82 &&
+                    $0.level>=0.009 && $0.length>=0.12 && $0.chord.isEmpty
+                }) {
+                    cut=PitchTransition.instrument(plan.a,part:part,time:note.start,span:min(note.end,end)-note.start)
+                    attack=note
+                }
+            }
+            let useCut=cut.map{PitchDSP.audible($0,first:0,count:Int($0.frameLength))} ?? false
             let clip=useCut ? cut:PitchDSP.excerpt(source,first:first,count:count)
-            guard (vocal != true || useCut),let clip,PitchDSP.audible(clip,first:0,count:count) else {
+            let size=Int(clip?.frameLength ?? 0)
+            guard (vocal != true || useCut),let clip,PitchDSP.audible(clip,first:0,count:size) else {
                 DispatchQueue.main.async { [weak self] in
                     guard let self,self.ticket==id else{return}
                     self.preparing=false
@@ -111,11 +147,16 @@ final class PitchPlay {
                 }
                 return
             }
-            let sample=Sample(pcm:clip,pitch:PitchDSP.note(clip,first:0,count:count))
-            let hit=plan.resolve()
-            let scale=PitchScale(sample.pitch,key:hit.key,shift:hit.shift)
-            let pattern=PitchDSP.pattern(plan.b,at:hit,scale:scale)
-            let prepared=PitchDSP.make(clip,first:0,count:count,scale:scale)
+            // Without a measured single hit AUTO still leaves a playable
+            // free bank. Never advertise a guessed line from a full mix.
+            let midi=vocal==nil ? (useCut ? attack?.midi:nil):PitchDSP.note(clip,first:0,count:size)
+            let onset=useCut ? attack?.start ?? start:start
+            let name=useCut ? (vocal==true ? "Vocal":part == .bass ? "Bass":"Keys"):"Sample"
+            let sample=Sample(pcm:clip,pitch:midi)
+            let hit=plan.resolve(pitch:midi,duration:sample.duration)
+            let phrase=PitchFingering.manual(plan.b,at:hit,source:midi,duration:sample.duration)
+            let scale=PitchScale(sample.pitch,hit:hit,phrase:phrase)
+            let prepared=Self.prepare(sample,scale,phrase)
             DispatchQueue.main.async { [weak self,weak deck,weak target] in
                 guard let self,self.ticket==id else{return}
                 self.preparing=false
@@ -123,15 +164,18 @@ final class PitchPlay {
                     completion("Deck changed • capture again");return
                 }
                 guard let prepared else {completion("Could not tune this sample");return}
-                self.captured=sample;self.clipStart=start;self.isolated=useCut
-                self.install(prepared,scale:scale,pattern:pattern,at:hit,revision:plan.revision)
-                completion((useCut ? "Vocal":"Sample")+" • "+scale.key+" • "+timeString(hit.at))
+                self.captured=sample;self.clipStart=onset;self.isolated=useCut
+                self.sourceName=useCut ? (vocal==true ? "VOX":name.uppercased()):"MIX"
+                self.install(prepared,scale:scale,score:phrase,at:hit,revision:plan.revision)
+                completion(phrase==nil ? name+" • Free play • no one-cue fit":name+" • "+scale.key+" • "+timeString(hit.at))
             }
         }
     }
 
-    private func install(_ sound:PitchBank,scale:PitchScale,pattern:[Int],at hit:PitchLanding,revision:Int) {
-        if sound !== installed {voice.install(sound);installed=sound}
+    private func install(_ sound:PitchBank,scale:PitchScale,score:PitchFingering?,at hit:PitchLanding,revision:Int) {
+        if demoPlaying || sound !== installed {voice.install(sound);installed=sound}
+        demoPlaying=false;rehearsal=nil;activeDemo=nil;self.score=score
+        let pattern=score?.taps.map(\.pad) ?? []
         labels=scale.labels;shifts=scale.shifts
         targetKey=scale.key;suggested=pattern;preLit=pattern.first
         self.revision=revision;landing=hit;ready=true
@@ -143,25 +187,25 @@ final class PitchPlay {
         guard !preparing,ready,revision != plan.revision,
               let captured,let installed,let old=landing else{return}
         preparing=true;ticket &+= 1
-        let id=ticket
+        let id=ticket,originalLabels=labels,freestyle=score==nil
         Self.worker.async {
-            let hit=plan.resolve()
-            if hit.sameSound(as:old) {
+            let hit=plan.resolve(pitch:captured.pitch,duration:captured.duration)
+            if hit.sameSound(as:old) && hit.part==old.part {
                 DispatchQueue.main.async { [weak self] in
                     guard let self,self.ticket==id else{return}
                     self.revision=plan.revision;self.preparing=false;completion()
                 }
                 return
             }
-            let scale=PitchScale(captured.pitch,key:hit.key,shift:hit.shift)
-            let pattern=PitchDSP.pattern(plan.b,at:hit,scale:scale)
-            let same=old.key==hit.key && abs(old.shift-hit.shift)<0.001
-            let sound=same ? installed:PitchDSP.make(captured.pcm,first:0,count:Int(captured.pcm.frameLength),scale:scale)
+            let phrase=PitchFingering.manual(plan.b,at:hit,source:captured.pitch,duration:captured.duration)
+            let scale=PitchScale(captured.pitch,hit:hit,phrase:phrase)
+            let same=freestyle && old.part==hit.part && phrase==nil && old.key==hit.key && abs(old.shift-hit.shift)<0.001 && originalLabels==scale.labels
+            let sound=same ? installed:Self.prepare(captured,scale,phrase)
             DispatchQueue.main.async { [weak self] in
                 guard let self,self.ticket==id else{return}
                 self.preparing=false
                 guard let sound else {self.clear();completion();return}
-                self.install(sound,scale:scale,pattern:pattern,at:hit,revision:plan.revision)
+                self.install(sound,scale:scale,score:phrase,at:hit,revision:plan.revision)
                 completion()
             }
         }
@@ -171,7 +215,22 @@ final class PitchPlay {
 
 struct PitchScale {
     let labels:[String],shifts:[Int],notes:[Int],ratios:[Double],key:String
-    static let manual=PitchScale(nil,key:"",shift:0)
+    #if !PITCH_CHECK
+    static let manual=PitchScale(nil,hit:nil,phrase:nil)
+    init(_ midi:Double?,hit:PitchLanding?,phrase:PitchFingering?) {
+        if let hit,let phrase {
+            notes=phrase.notes;shifts=phrase.page.steps
+            key=hit.key;ratios=phrase.ratios;labels=phrase.labels
+        } else {
+            let steps=PitchPage.middle.steps
+            shifts=steps;key="Chromatic";ratios=steps.map{exp2(Double($0)/12)}
+            notes=midi.map{pitch in steps.map{Int(pitch.rounded())+$0}} ?? []
+            labels=notes.isEmpty ? steps.map{String(format:"%+d",$0)}:
+                notes.map{NoteKey.names[($0%12+12)%12]+String($0/12-1)}
+        }
+    }
+    #else
+    // Historical scale and degree fixtures are isolated from live banks.
     init(_ midi:Double?,key:String,shift:Double) {
         let base=Int((midi ?? 60).rounded())
         let target=NoteKey(key.replacingOccurrences(of:"~",with:""))
@@ -193,6 +252,7 @@ struct PitchScale {
         labels=notes.isEmpty ? shifts.map{$0>0 ? "+\($0)":"\($0)"}:
             notes.map{NoteKey.names[$0%12]+String($0/12-1)}
     }
+    #endif
 }
 
 enum PitchDSP {
@@ -295,26 +355,8 @@ enum PitchDSP {
         return clip
     }
 
-    #if !PITCH_CHECK
-    static func pattern(_ target:SongSide,at hit:PitchLanding,scale:PitchScale)->[Int] {
-        guard target.known,!scale.notes.isEmpty,hit.at>=0,hit.at<target.length else{return []}
-        // On sung hooks prioritize the isolated lead. Its pitch is otherwise
-        // easily masked by a much louder bass note on the same beat.
-        let first=Int((hit.at*rate).rounded())
-        let count=min(Int(target.pcm.frameLength)-first,Int((8*hit.beat*rate).rounded()))
-        if count>0,let stem=target.stem,stem.voiced(hit.at,hit.at+4*hit.beat)>0.38,
-           let voice=stem.excerpt(target.pcm,at:first,count:count) {
-            let tune=motif(voice,bass:nil,at:0,beat:hit.beat,shift:hit.shift,scale:scale)
-            if !tune.isEmpty {return tune}
-        }
-        if let bass=target.bassMap,bass.frames==Int(target.pcm.frameLength) {
-            let low=motif(target.pcm,bass:bass,at:hit.at,beat:hit.beat,shift:hit.shift,scale:scale)
-            if !low.isEmpty {return low}
-        }
-        return motif(target.pcm,bass:nil,at:hit.at,beat:hit.beat,shift:hit.shift,scale:scale)
-    }
-    #endif
-
+    #if PITCH_CHECK
+    // Isolated estimator regression fixtures. Live guides use LeadSheet.
     /// Read the actual landing bar. A second bar can confirm ambiguous
     /// pitches but may never substitute its own melody for a quiet opening.
     static func motif(_ pcm:AVAudioPCMBuffer,bass:BassMap?,at cue:Double,beat:Double,shift:Double,
@@ -387,6 +429,7 @@ enum PitchDSP {
         return winner
     }
 
+    #endif
     /// Render the same immutable samples and choke envelopes for private
     /// audition. This never publishes a pad command to the main output.
     static func demo(_ bank:PitchBank,pads:[Int],beat:Double)->AVAudioPCMBuffer? {
@@ -511,6 +554,7 @@ final class PitchVoice:@unchecked Sendable {
         var owner:PitchBank?
         var table:UnsafePointer<PitchBank.View>?
         var version=0
+        var host:UInt64=0
     }
     private let source=OSAllocatedUnfairLock(uncheckedState:Source())
     private let requested=Atomic<UInt64>(0),finished=Atomic<UInt64>(0)
@@ -525,21 +569,23 @@ final class PitchVoice:@unchecked Sendable {
         let code=pad.map{$0>=0 && $0<8 ? $0+1:0} ?? 0
         requested.store(serial | UInt64(code),ordering:.releasing)
     }
-    func install(_ bank:PitchBank?) {
+    func install(_ bank:PitchBank?,at host:UInt64=0) {
         play(nil)
         let retired=source.withLockUnchecked { state in
             let old=state.owner
             state.owner=bank
             state.table=bank.map{UnsafePointer($0.table)}
-            state.version &+= 1
+            state.version &+= 1;state.host=host
             return old
         }
         withExtendedLifetime(retired) {}
+        if host>0 {play(0)}
     }
 
     // Everything below (except initialization) belongs to the audio callback.
     private let release=UnsafeMutablePointer<Float>.allocate(capacity:PitchBank.attack)
     private let tail=UnsafeMutablePointer<Frame>.allocate(capacity:PitchBank.attack)
+    private var begin:UInt64=0
     private var seen:UInt64=0,version=0,voice = -1,cursor=0,tailAt=PitchBank.attack
     private var last=Frame.zero
     init() {
@@ -595,15 +641,31 @@ final class PitchVoice:@unchecked Sendable {
         return true
     }
 
-    func fill(_ l:UnsafeMutablePointer<Float>,_ r:UnsafeMutablePointer<Float>,_ n:Int)->Bool {
+    func fill(_ l:UnsafeMutablePointer<Float>,_ r:UnsafeMutablePointer<Float>,_ n:Int,host:UInt64=0)->Bool {
         // Never wait if the control thread is publishing a new bank.
         if let active=source.withLockIfAvailableUnchecked({ state -> Bool in
             if version != state.version {choke(nil);version=state.version}
             let command=requested.load(ordering:.acquiring)
             if command != seen {
                 choke(state.table)
-                seen=command;cursor=0
+                seen=command;cursor=0;begin=state.host
                 voice=state.table==nil ? -1:Int(command & 15)-1
+            }
+            if begin != 0 && host>0 && voice>=0 {
+                // At most one split callback. No dispatch, locks that wait,
+                // memory allocations or clock reads inside the render loop.
+                if begin>host {
+                    let skip=min(n,Int((AVAudioTime.seconds(forHostTime:begin-host)*rate).rounded()))
+                    let saved=voice;voice = -1
+                    let audible=render(state.table,l,r,skip)
+                    voice=saved
+                    if skip==n {return audible}
+                    begin=0
+                    return render(state.table,l+skip,r+skip,n-skip) || audible
+                }
+                cursor=min(state.table?[voice].length ?? 0,Int((AVAudioTime.seconds(forHostTime:host-begin)*rate).rounded()))
+                begin=0
+                if cursor >= (state.table?[voice].length ?? 0) {voice = -1;finished.store(seen,ordering:.releasing)}
             }
             return render(state.table,l,r,n)
         }) {return active}

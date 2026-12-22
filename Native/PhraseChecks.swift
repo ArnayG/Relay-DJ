@@ -80,7 +80,7 @@ extension Booth {
                     retained+=1
                 } else {expired+=1}
             }
-            if picks.contains(where:{($0.cue?.at ?? .infinity)<=source.position}) {throw BuildFailure("Stale clock")}
+            if picks.contains(where:{!$0.available(at:source.position,beat:source.beat)}) {throw BuildFailure("Stale clock")}
             elapsed+=1
         }
         print("Queued suggestions •",elapsed,"seconds",retained,"retained",expired,"expired",first.count,"initial")

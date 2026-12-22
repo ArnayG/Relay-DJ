@@ -89,9 +89,14 @@ def inspect(name, data):
     if name == "Projector/cues.json" and text.strip() != "{}":
         raise ValueError("Keep the local cue catalog private")
     for label, pattern in SENSITIVE.items():
-        # The tiny parser fixture contains a synthetic "green light" line.
+        # Only reviewed parser tests may contain timed text. The original
+        # fixture and the synthetic overlapping-voice example are pinned
+        # separately so the same rule can check every historical commit.
         if (label == "timed text" and name == "Tools/check-lyrics.swift" and
-                sha256(data).hexdigest() == "43796d1afd7290ab55cab02b0bb93a503da0cdafa4b342540c74ec78505d9b0b"):
+                sha256(data).hexdigest() in {
+                    "43796d1afd7290ab55cab02b0bb93a503da0cdafa4b342540c74ec78505d9b0b",
+                    "dbec2a48bafe02eefb9ab875875a7305ee88644be24aa5becbfe101daed99e73",
+                }):
             continue
         if pattern.search(text):
             raise ValueError(label)

@@ -49,10 +49,14 @@ struct QueuedMix {
             func printMix(_ candidate:Edit?)->QueuedMix? {
                 guard let original=candidate,original.start>soon else{return nil}
                 let window=max(soon+original.beats*a.beat,end.at-9)...max(soon+original.beats*a.beat,min(a.length-0.08,end.at+7))
-                let e=original.phrased(VocalPhrases(a,left),VocalPhrases(other,right),
+                var e=original.phrased(VocalPhrases(a,left),VocalPhrases(other,right),
                                       manual:manual || original.kind==PitchArrange.style,window:window,
                                       saved:hints.saved,limit:limit)
                 guard e.start>soon else{return nil}
+                if e.kind==PitchArrange.style {
+                    guard let plan=PitchArrange.confirmed(e,automatic:!manual) else{return nil}
+                    e.pitchPlan=plan
+                }
                 if let pace=autoPace {
                     let arrival=e.start+e.beats*a.beat
                     guard arrival<=pace.high+3*a.speed,
@@ -109,11 +113,15 @@ struct QueuedMix {
                 }
             } else if style==PitchArrange.style {
                 guard match.synced,let preferred=landing(0) else{return fallback()}
-                let riff=manual ? nil:PitchArrange.choose(other,preferred:preferred,hints:hints,words:right,
-                                                          limit:min(limit,b.length*0.60,b.length-35))
                 let bars=end.at-soon>16*a.beat ? 4:2
+                let cues=PitchArrange.source(a,start:end.at-Double(4*bars)*a.beat,part:other.pitchPart,
+                                             from:a.cents,to:other.cents)
+                guard (manual || match.compatible),
+                      let riff=PitchArrange.choose(other,cues:cues,preferred:preferred,hints:hints,words:right,
+                          limit:manual ? limit:min(limit,b.length*0.60,b.length-35),fixed:manual,
+                          bars:bars,automatic:!manual) else{return fallback()}
                 if let mix=printMix(Edit(prepared:a,next:other,style:style,exit:end.at,
-                                         hit:riff?.hit ?? preferred,bars:bars)) {return mix}
+                                         hit:riff.hit,bars:bars)) {return mix}
             } else if stemMove(style) {
                 if let p=VocalPlan.choose(style,a,other,exits:earliest...latest,preferred:end.at,
                                          limit:limit,hints:hints,manual:manual ? b.position:nil,wordsA:left,wordsB:right),

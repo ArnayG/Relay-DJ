@@ -276,8 +276,12 @@ struct PadDeck: Codable {
     var pitchBusy: Bool? = nil
     var pitchKey: String? = nil
     var pitchBeats: Double? = nil
+    // Optional so older hosts keep their existing PITCH selector.
+    var pitchPart: String? = nil
+    var pitchPrinted: Bool? = nil
     var pitchHint: [Int]? = nil
     var pitchNext: Int? = nil
+    var pitchReference: Int? = nil
     var pfl: Bool? = nil
     var quantized: Bool? = nil
     var beatIndex: Int? = nil

@@ -204,7 +204,7 @@ extension Booth {
         outgoing.speed=row.tempo;outgoing.shift=row.shift;outgoing.locked=row.locked
         incoming.speed=next.tempo;incoming.shift=next.shift;incoming.locked=next.locked
         guard let clip=row.clip,var e=Edit(prepared:outgoing,next:incoming,style:row.style,exit:exit,hit:next.cue,bars:row.blendBars) else{nextSet();return}
-        e.bassMatch=row.bassMatch;e.routine=row.routine
+        e.bassMatch=row.bassMatch;e.routine=row.routine;e.singerTurn=row.singerTurn
         if splitMove(e.kind) && (!d.stems.ready || !b.stems.ready) {
             // A cache may be removed between creating and opening a set.
             // Preserve both measured deck positions and the show clock.

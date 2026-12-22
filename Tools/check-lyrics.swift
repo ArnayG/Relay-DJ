@@ -18,6 +18,26 @@ import Foundation
         precondition(lines.suffix(6).allSatisfy{$0.confidence<0.7})
         let delayed=LyricSources.lrc("[offset:-100]\n[00:00.00]привет",duration:1)
         precondition(delayed.first?.start==0.1)
+        let duet=LyricSources.lrc("[00:00.00]here\n[00:00.00]there\n[00:02.00]answer",duration:4)
+        precondition(duet.map(\.word)==["here","there","answer"] && duet.map(\.line)==[0,0,1])
+        let answers=LyricSources.lrc("""
+        [00:01.00][00:06.00]<00:01.00>first<00:01.75> last<00:02.25>
+        [00:01.00]<00:01.20>reply<00:01.50>
+        [00:01.00]<00:01.20>reply<00:01.50>
+        [00:06.00]<00:06.10>again<00:06.30>
+        """,duration:9)
+        precondition(answers.map(\.word)==["first","reply","last","first","again","last"])
+        precondition(answers.map(\.line)==[0,0,0,1,1,1])
+        precondition(answers.allSatisfy{$0.confidence==1})
+        precondition(answers[1].start==1.2 && answers[3].end==6.75 && answers[5].start==6.75)
+        let timeline=WordTimeline(answers)
+        precondition(timeline.cursor(answers,at:1.32).active==1)
+        precondition(timeline.cursor(answers,at:1.51).active==0)
+        precondition(timeline.cursor(answers,at:6.29).active==4)
+        precondition(timeline.cursor(answers,at:6.5).active==3)
+        let json=#"[{"word":"one","start":0,"end":0.4,"confidence":1,"line":7},{"word":"two","start":0.4,"end":0.6,"confidence":1,"line":"8"},{"word":"three","start":0.6,"end":1,"confidence":1,"line":"test"}]"#
+        let decoded=try JSONDecoder().decode([Word].self,from:Data(json.utf8))
+        precondition(decoded.map(\.line)==[7,8,nil])
         let stutter=(0..<150).map{Word(word:"stuck",start:Double($0)*0.1,end:Double($0)*0.1+0.1,confidence:1)}
         let good=Word(word:"music",start:16,end:16.5,confidence:1)
         let cleaned=LyricSources.speech(stutter+[good],duration:20)
@@ -29,6 +49,10 @@ import Foundation
         let combined=LyricSources.fillGaps([good],from:fallback,duration:20)
         precondition(combined.count==5 && combined[0].confidence<0.7 && combined.last?.word=="music")
         precondition(LyricSources.fillGaps([good],from:stutter,duration:20).count==1)
+        if CommandLine.arguments.contains("--fixtures-only") {
+            print("Lyric timing, import, speech and gap fixtures passed")
+            return
+        }
         let root=URL(fileURLWithPath:".build/speech")
         let imports=root.appendingPathComponent("virtualdj.json")
         if let data=try? Data(contentsOf:imports) {

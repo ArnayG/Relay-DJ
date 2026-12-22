@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import attach
+import gesture_paths
 import audition
 import backing
 import sequence
@@ -316,6 +317,64 @@ class Print(unittest.TestCase):
         self.assertEqual(phrase_score(take,12,windows),0)
         self.assertEqual(category('example','One Dance (Live On SNL)'),'Live performance')
         self.assertEqual(category('LCL_1234567','Title'),'Local video')
+
+
+class GestureFrames(unittest.TestCase):
+    @staticmethod
+    def take(cut_after=1000,pan=False,low=False):
+        rows=[]
+        for i in range(17):
+            delta=i*.009 if pan else 0.
+            x=.685 if pan else .685+i*.006
+            data=[0.]*33
+            for j,u,v in [(0,.5,.28),(1,.5,.41),(2,.57,.41),(3,.43,.41),
+                          (4,.67,.44),(6,x,.32 if pan else .32-.005*i)]:
+                data[3*j:3*j+3]=[u+delta,v,.17 if low and j==6 else .89]
+            rows.append([[i*.125,i//cut_after,0],data])
+        return dict(width=960,height=540,points=rows)
+
+    def test_only_a_continuous_moving_arm_can_draw(self):
+        self.assertEqual(len(gesture_paths.select(self.take())),1)
+        self.assertFalse(gesture_paths.select(self.take(cut_after=4)))
+        self.assertFalse(gesture_paths.select(self.take(pan=True)))
+        self.assertFalse(gesture_paths.select(self.take(low=True)))
+
+    def test_the_exact_source_owns_its_drawing(self):
+        with tempfile.TemporaryDirectory() as d:
+            store=Path(d)
+            movie=store/'test'
+            movie.write_bytes(b'signature only')
+            data=self.take()
+            data['signature']=[movie.stat().st_size,movie.stat().st_mtime_ns//1_000_000]
+            gesture_paths.publish(store,'unit',data,1)
+            self.assertEqual(gesture_paths.events(store,'unit',movie)[0],[(0,2)])
+            self.assertEqual(gesture_paths.events(store,'../unit',movie),([],None))
+            movie.write_bytes(b'new edition')
+            self.assertEqual(gesture_paths.events(store,'unit',movie),([],None))
+            (store/'unit.bin').write_bytes(b'truncated')
+            self.assertEqual(gesture_paths.events(store,'unit',movie),([],None))
+
+    def test_authored_gestures_follow_the_album_clock(self):
+        for key,at,movie in [('dakiti',12,12.256625),('holi',81,87.124*.96),
+                             ('holi',185.28,(171.404+.995)*.96),('tunak',222,222-44.271-.00012)]:
+            spans=gesture_paths.authored_spans(key,310)
+            a,b,s,o=next(p for p in spans if p[0]<=at<p[1])
+            self.assertAlmostEqual(s*at+o,movie)
+        spans=gesture_paths.authored_spans('tunak',310)
+        self.assertFalse(gesture_paths.album_intervals(spans,[(170.5,171.9)]))
+        self.assertEqual(gesture_paths.authored_spans('other',300),[])
+
+    def test_the_preview_uses_only_reachable_shots(self):
+        spans=[[0,10,1,2],[15,80,1.05,4]]
+        times=gesture_paths.album_intervals(spans,[(13,15),(56.5,58.6)])
+        self.assertEqual(len(times),1)
+        self.assertAlmostEqual(times[0][0],50.)
+        self.assertAlmostEqual(times[0][1],52.)
+        raw=[0.]*(20*2100)
+        for i in range(2100):
+            raw[i*20+10]=.25;raw[i*20+16]=i/25;raw[i*20+19]=i//71
+        at=score_window(dict(spans=spans),[],raw,80,12,.5,gestures=times)
+        self.assertTrue(at<50 and at+12>52)
 
 
 class Glass(unittest.TestCase):

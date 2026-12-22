@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT/".build"
@@ -21,6 +22,30 @@ TOOLS = ROOT/"Tools"
 FORM = BUILD/"form/bin/python"
 STATUS = BUILD/"library-stage.json"
 interrupted = False
+AUDIO = {".wav", ".mp3", ".flac", ".aiff", ".aif", ".m4a", ".aac", ".caf"}
+
+
+def recording_inputs(tracks):
+    """Keep distinct cache owners only. A collision cannot pick a winner by file order."""
+    groups, skipped = {}, {}
+    for path in dict.fromkeys(tracks):
+        if not path.is_file() or path.suffix.lower() not in AUDIO:
+            skipped[str(path)] = "Missing or unsupported audio"
+            continue
+        key = unicodedata.normalize("NFC", path.name).casefold()
+        owners = groups.setdefault(key, [])
+        if not owners or not path.samefile(owners[0]):
+            owners.append(path)
+    ready = []
+    for owners in groups.values():
+        if len(owners) == 1:
+            ready.append(owners[0])
+        else:
+            for path in owners:
+                skipped[str(path)] = "Duplicate filename, rename and re-import"
+    for path, reason in skipped.items():
+        print(f"Skipped {path!r} • {reason}", flush=True)
+    return ready, skipped
 
 
 def report(stage, current=0, total=0):
@@ -34,6 +59,9 @@ def stages():
     """The two optional model environments are independent."""
     env = Path(sys.executable)
     yield "Separating parts",env,"prepare_stems.py",["--bass","--low-impact"]
+    worker=os.environ.get("RELAY_LEAD_WORKER")
+    if worker and Path(worker).is_file():
+        yield "Measuring Pitch Play phrases",Path(worker),None,["--measure-leads"]
     if (BUILD/"beat-models/final0.ckpt").is_file() and (BUILD/"beat-packages").is_dir():
         yield "Measuring beats",env,"beat_analysis.py",[]
     else:
@@ -61,7 +89,7 @@ def stages():
 def run_stage(title, interpreter, program, flags, tracks):
     print("==",title,"==",flush=True)
     report(title,0,len(tracks))
-    cmd = [interpreter,"-u",TOOLS/program,*flags,*tracks]
+    cmd = [interpreter,*flags,*tracks] if program is None else [interpreter,"-u",TOOLS/program,*flags,*tracks]
     env = os.environ.copy()
     for var in ("OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","MKL_NUM_THREADS","VECLIB_MAXIMUM_THREADS"):
         env[var]="1"
@@ -102,8 +130,12 @@ def run_stage(title, interpreter, program, flags, tracks):
 
 
 def run(tracks):
-    if not tracks or not all(t.is_file() for t in tracks):
-        raise ValueError("Choose audio files already in the library")
+    # Apply the same list to every stage, including workers that accept
+    # unrelated file formats or default to the whole library with no arguments.
+    tracks, skipped = recording_inputs(tracks)
+    if not tracks:
+        print("No eligible recordings to prepare.", flush=True)
+        return 1
     failures=[]
     with (BUILD/".library-worker").open("a") as lock:
         try:
@@ -125,7 +157,9 @@ def run(tracks):
                     failures.append(title)
             if failures:
                 print("Incomplete:",", ".join(failures),flush=True)
-            return int(bool(failures))
+            if skipped:
+                print(f"Skipped {len(skipped)} recordings. See filenames above.",flush=True)
+            return int(bool(failures or skipped))
         finally:
             report("Stopped" if interrupted else "Finished")
 

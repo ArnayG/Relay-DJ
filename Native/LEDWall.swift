@@ -11,15 +11,8 @@ struct LEDPhrase: Equatable {
     var opacity:Float
 
     static func read(_ rows:[Caption], at t:Double, tunak:Bool) -> Self? {
-        var lo=0,hi=rows.count
-        while lo<hi {
-            let i=(lo+hi)/2
-            if rows[i].start<=t+0.08 {lo=i+1} else {hi=i}
-        }
-        guard lo>0 else{return nil}
-        let row=rows[lo-1], words=row.words
-        let end=min(row.end+0.24,lo<rows.count ? rows[lo].start-0.08:row.end+0.24)
-        guard !words.isEmpty,t<end else{return nil}
+        guard let timing=Caption.current(rows,at:t) else{return nil}
+        let lo=timing.index+1,words=rows[timing.index].words,end=timing.end
         var start=0, next=0
         // Hooks land on three syllables. Keep a short final word with the
         // previous syllable, and give slow lines space to breathe.
@@ -36,13 +29,12 @@ struct LEDPhrase: Equatable {
                     (prior.word.hasSuffix(",") && next-start>=2) {break}
                 next+=1;span+=length+1
             }
-            if next==words.count || words[next].start>t+0.08 {break}
+            if next==words.count || words[next].start>t {break}
             start=next
         }
         let group=words[start..<next]
-        guard let first=group.first else{return nil}
-        let stop=next<words.count ? words[next].start-0.08:end
-        let i=group.lastIndex(where:{$0.start<=t+0.066}) ?? start
+        let stop=next<words.count ? words[next].start:end
+        let i=group.lastIndex(where:{$0.start<=t}) ?? start
         let clean=group.map { w -> String in
             let text=w.word.trimmingCharacters(in:CharacterSet(charactersIn:",;:.，()[]{}"))
             return tunak && w.token=="toon" ? "tun":(text.isEmpty ? w.word:text)
@@ -57,11 +49,13 @@ struct LEDPhrase: Equatable {
                 if loss<score {score=loss;split=j}
             }
         }
-        let attack=clamp((t-words[i].start+0.066)/0.105)
-        let endWord=min(stop,i+1<words.count ? words[i+1].start-0.073:stop)
-        let width=clamp((endWord-words[i].start+0.08)*0.87,0.06,0.48)
-        let progress=clamp((t-words[i].start+0.08)/width)
-        let opacity=min(clamp((stop-t)/0.095),clamp((t-first.start+0.08)/0.082))
+        let attack=clamp((t-words[i].start)/0.105)
+        let endWord=min(stop,i+1<words.count ? words[i+1].start:stop)
+        let width=clamp((endWord-words[i].start)*0.87,0.06,0.48)
+        let progress=clamp((t-words[i].start)/width)
+        // Never dip to black between consecutive syllables or groups.
+        let breath=next==words.count && stop-words[next-1].end>0.12
+        let opacity=breath ? clamp((stop-t)/0.095):1
         return Self(words:clean,split:split,ordinal:lo*3+start,active:i-start,
                     attack:Float(attack),progress:Float(progress),opacity:Float(opacity))
     }
@@ -154,12 +148,15 @@ final class LEDWall: @unchecked Sendable {
         let h=Int(sqrt((offline ? 921600.0:pressure ? 147456.0:518400.0)/aspect))
         let w=max(16,Int((Double(h)*aspect/16).rounded())*16)
         let p=clamp(transition?.position ?? 0),f=p*p*(3-2*p)
+        let mix=transition?.bandMix ?? .zero
+        // Spectrum stores treble, mids, bass, the inverse of the mixer.
+        let weights=mix.w>0 && !reduced ? SIMD3<Double>(Double(mix.z),Double(mix.y),Double(mix.x)):SIMD3<Double>(repeating:f)
         let motion=reduced ? 0:beat
         let a=feeds?.0 ?? LEDFeed(bands:bands,seconds:clock,beat:motion,seed:seed)
         let swing=feeds.map {a.swing+($0.1.swing-a.swing)*Float(f)} ?? a.swing
         let history=(0..<32).map { j -> SIMD4<Float> in
             var s=a.sample(j)
-            if let b=feeds?.1 {s+=(b.sample(j)-s)*f}
+            if let b=feeds?.1 {s+=(b.sample(j)-s)*weights}
             return .init(Float(clamp(s.z*6.2)),Float(clamp(s.y*7.5)),Float(clamp(s.x*17)),0)
         }
         let design=score(track,seed,clock,motion,beatLength,bands,program,reduced)

@@ -2,6 +2,40 @@ import AppKit
 import AVFoundation
 
 extension Booth {
+    func pitchTargetMenu()->NSMenuItem {
+        let item=NSMenuItem(title:"Pitch Play",action:nil,keyEquivalent:"")
+        let menu=NSMenu(title:item.title)
+        for part in LeadPhrase.Part.allCases {
+            let row=menu.addItem(withTitle:part.title,action:#selector(pickPitchPart(_:)),keyEquivalent:"")
+            row.representedObject=part.rawValue;row.target=self
+            row.state=part == .selected ? .on:.off
+        }
+        item.submenu=menu
+        return item
+    }
+
+    @objc private func pickPitchPart(_ item:NSMenuItem) {
+        guard let key=item.representedObject as? String,let part=LeadPhrase.Part(rawValue:key) else{return}
+        setPitchPart(part)
+    }
+
+    func setPitchPart(_ part:LeadPhrase.Part) {
+        guard part != .selected else{return}
+        LeadPhrase.Part.selected=part
+        if let menu=NSApp.mainMenu?.item(withTitle:"Performance")?.submenu?.item(withTitle:"Pitch Play")?.submenu {
+            for row in menu.items {row.state=(row.representedObject as? String)==part.rawValue ? .on:.off}
+        }
+        if lastHeard?.kind==PitchArrange.style {lastHeard=nil}
+        for i in 0...1 where pitchOpen[i] {
+            stopPitch(i);pitchPads[i].checkAfter=0
+            refreshPitch(i)
+        }
+        pickWorker.invalidate()
+        if !chosen && !decks.isEmpty && loading.isEmpty && !performingSet {recommend(reset:false)}
+        message="Pitch Play • "+part.title+(isBusy || hasLater ? " for the next mix":"")
+        needsDisplay=true
+    }
+
     func selectPadBank(_ side:Int,_ mode:Int){
         guard decks.indices.contains(side),(0...5).contains(mode) else{return}
         decks[side].stems.cancelHotCue()
@@ -85,7 +119,7 @@ extension Booth {
         }else{start=position}
         active=side;stopPitch(side)
         let vocal:Bool?=pitchSource[side]==0 ? nil:pitchSource[side]==1
-        message="Pitch Play • finding the notes in "+target.track.title
+        message="Pitch Play • measuring the backing in "+target.track.title
         pitchPads[side].capture(source,target:target,plan:pitchPlan(side),at:start,beats:length,vocal:vocal){ [weak self] status in
             self?.refreshPitch(side)
             self?.message=status;self?.needsDisplay=true
@@ -106,7 +140,7 @@ extension Booth {
         refreshPitch(side)
         guard !bank.preparing else{message="Checking the incoming notes…";return}
         guard bank.ready,!bank.suggested.isEmpty else{
-            message=bank.ready ? "No clear tune here • play the notes yourself":"Capture a clip first";return
+            message=bank.ready ? LeadPhrase.Part.selected.missing:"Capture a clip first";return
         }
         let program=decks[programSide],clockDeck=program.running ? program:decks[1-side]
         let beat=clockDeck.beat/Double(clockDeck.speed.effectiveRate)
@@ -119,7 +153,7 @@ extension Booth {
             let ticket=previewJob
             bank.privateTicket=ticket;listening=true
             let hit=bank.landing
-            bank.privatePreview(beat:beat) { [weak self] clip in
+            bank.preview(beat:beat,output:false) { [weak self] clip,_ in
                 guard let self,self.previewJob==ticket,bank.privateTicket==ticket else{return}
                 self.listening=false
                 guard let clip,!self.isBusy,!self.performingSet,bank.landing==hit else {
@@ -135,22 +169,16 @@ extension Booth {
         }
         guard ready() else{return}
         stopPitch(side);active=side
-        let phase=(clockDeck.heardPosition-clockDeck.grid)/clockDeck.beat
-        let delay=clockDeck.running ? (ceil(phase+0.05)+1-phase)*beat:beat
-        let origin=DispatchTime.now(),ticket=pitchRun[side],landing=bank.landing
-        let step=PitchGuide.step(bank.suggested.count)
-        bank.beginGuide(at:clock+delay,beat:beat)
-        message="Pitch Play • one bar on "+(side==0 ? "A":"B")
-        for (k,pad) in bank.suggested.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline:origin+delay+Double(k)*beat*step){[weak self] in
-                guard let self,self.pitchRun[side]==ticket else{return}
-                guard bank.landing==landing else{self.stopPitch(side);return}
-                bank.trigger(pad);self.needsDisplay=true
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline:origin+delay+4*beat){[weak self] in
-            guard let self,self.pitchRun[side]==ticket else{return}
-            self.stopPitch(side)
+        let ticket=pitchRun[side],landing=bank.landing
+        bank.preview(beat:beat,output:true) { [weak self] _,demo in
+            guard let self,self.pitchRun[side]==ticket,bank.landing==landing else{return}
+            guard let demo else{self.message="Capture a clean, steady note for the demo";return}
+            let current=clockDeck.beat/Double(clockDeck.speed.effectiveRate)
+            guard abs(current-beat)<0.001 else {self.message="Tempo changed • press Demo again";return}
+            let phase=(clockDeck.heardPosition-clockDeck.grid)/clockDeck.beat
+            let delay=clockDeck.running ? (4*ceil((phase+0.19)/4)-phase)*beat:0.105
+            bank.startDemo(demo,delay:delay,now:self.clock,beat:beat)
+            self.message="Pitch Play • "+String(Int(bank.span))+" beats on "+(side==0 ? "A":"B")
         }
     }
     func drawPitch(_ i:Int,_ side:Double){
@@ -164,7 +192,10 @@ extension Booth {
             hits.append((r,action))
         }
         cap("‹ PADS",0,278,53,24){[unowned self] in self.selectPadBank(i,0)}
-        text("PITCH PLAY",side+58,283,12,white,78)
+        let part=LeadPhrase.Part.selected
+        cap(part.toggle+"  ›",56,278,72,24,true){[unowned self] in
+            self.setPitchPart(part == .keys ? .bass:.keys)
+        }
         text("→ "+(bank.ready ? bank.targetKey:goal),side+130,283,12,c,65,.right)
         let duration=pitchLength[i]
         cap(bank.preparing ? "WAIT":"CAPTURE",0,306,71,27,bank.preparing){[unowned self] in self.samplePitch(i)}
@@ -174,7 +205,7 @@ extension Booth {
         }
         cap(["AUTO","VOX","MIX"][pitchSource[i]],142,306,53,27,bank.isolated){[unowned self] in
             self.pitchSource[i]=(self.pitchSource[i]+1)%3
-            self.message="Sample "+["the clearest part","only the vocal","the full mix"][self.pitchSource[i]]
+            self.message="Sample "+["one instrumental hit","only the vocal","the full mix"][self.pitchSource[i]]
         }
         for j in 0..<8 {
             let x=side+Double(j%4)*49.5,y=338+Double(j/4)*42
@@ -186,11 +217,13 @@ extension Booth {
                 box(R(x:x+5,y:y+3,width:36,height:next ? 3:2),next ? gold:live ? white:bank.ready ? c:border)
                 text(String(j+1),x+4,y+7,10,live ? bg:next ? gold:muted,10)
                 text(bank.ready ? bank.labels[j]:"–",x+5,y+9,14,ink,38,.center)
-                text(bank.ready ? String(format:"%+d",bank.shifts[j]):"",x,y+25,10,live ? bg:muted,46,.center,true)
+                let original=bank.ready && bank.shifts[j]==0
+                let label=original ? "CUE":String(format:"%+d",bank.shifts[j])
+                text(bank.ready ? label:"",x,y+25,10,live ? bg:original ? white:muted,46,.center,true)
             }
             hits.append((r,{[unowned self] in self.playPitch(i,j)}))
         }
-        let guide=bank.suggested.map{String($0+1)}.joined(separator:"  ")
+        let guide=bank.suggested.prefix(8).map{String($0+1)}.joined(separator:"  ")
         let hint=bank.preparing ? "Preparing 8 notes…":!bank.ready ? "C   Capture here":guide.isEmpty ? "Play keys 1 – 8":"♪  "+guide
         text(hint,side,424,12,bank.ready ? c:muted,194,.center,true)
         cap("DEMO",0,445,44,27){[unowned self] in self.demoPitch(i)}
@@ -203,7 +236,7 @@ extension Booth {
         }
         let whereAt=bank.clipStart.map{timeString($0)} ?? "—"
         let destination=bank.landing.map{timeString($0.at)} ?? "—"
-        let prompt=(i==0 ? "A ":"B ")+(bank.isolated ? "VOX ":"MIX ")+whereAt+(i==0 ? " → B ":" → A ")+destination
+        let prompt=(i==0 ? "A ":"B ")+bank.sourceName+" "+whereAt+(i==0 ? " → B ":" → A ")+destination
         text(bank.ready ? prompt+(i==active ? "   1–8":""):"Cue a short note or lyric",side,478,11,muted,195,.center)
     }
     func pitchHit(_ point:NSPoint)->Bool {
@@ -227,7 +260,8 @@ extension Booth {
         guard let e=Edit(first,target,kind:PitchArrange.style),e.bars>=4,
               PitchArrange.ready(first,exit:e.start+16*first.beat) else{return nil}
         let entry=entryForMix(1-programSide,lead:0) ?? e.hit
-        guard let line=PitchArrange.choose(target,preferred:entry,hints:CueLibrary.shared.hints(b.track),
+        let cues=PitchArrange.source(first,start:e.start,part:target.pitchPart,from:first.cents,to:Double(fit.shift)*100)
+        guard let line=PitchArrange.choose(target,cues:cues,preferred:entry,hints:CueLibrary.shared.hints(b.track),
                                            words:transcripts[b.track.index] ?? [],
                                            limit:min(target.length*0.60,target.length-35)),
               direction==3 || suggested==PitchArrange.style || line.bar.quality>=0.61 else{return nil}
@@ -247,18 +281,21 @@ extension Booth {
 
     /// A temporary readout. Manual pad captures and the selected bank stay
     /// untouched, including after a DJ cancels in the middle of a note.
-    func drawPrintedPitch(_ score:PrintedPitch,_ i:Int,_ side:Double) {
+    func drawPrintedPitch(_ score:PrintedPitch,_ i:Int,_ side:Double,proof:Bool=false) {
         let c=colors[i],part=score.part,t=score.beat,span=score.beats
         let current=part.active(t),upcoming=part.next(t)
         text("PITCH PLAY",side,282,13,white,95)
-        text("AUTO   → "+decks[1-i].effectiveKey,side+95,282,12,c,99,.right)
-        text(part.sample+"   /   "+(part.measured ? "Hook reply":"Key reply"),side,305,12,muted,194)
+        let key=proof ? "A  →  B":"AUTO   → "+decks[1-i].effectiveKey
+        text(key,side+95,282,12,c,99,.right)
+        let source=part.singleCue ? (i==0 ? "A ":"B ")+part.sample+" · "+(part.page ?? "").uppercased():part.sample
+        text(source+" / "+(part.lead.map{String(part.taps.count)+" hits · "+$0} ?? "Saved pattern"),side,305,12,muted,194)
         for j in 0..<8 {
             let x=side+Double(j%4)*49.5,y=326+Double(j/4)*40
             let r=R(x:x,y:y,width:46,height:36),on=current==j,next=upcoming==j
             keycap(r,fill:on ? c:color(next ? 0x594328:0x33373a))
             box(R(x:x+5,y:y+3,width:36,height:next ? 3:2),next ? gold:on ? white:c)
             text(String(j+1),x+4,y+7,10,on ? bg:next ? gold:muted,10)
+            if part.reference==j {text("CUE",x+17,y+6,9,on ? bg:white,26,.right,true)}
             text(part.labels[j],x+2,y+15,14,on ? bg:next ? gold:white,42,.center,true)
         }
         let top=410.0
@@ -274,8 +311,15 @@ extension Booth {
         }
         let head=side+194*clamp(t/span)
         line(head,top,head,top+34,gold)
-        let status=t>=span ? "LANDING":t<4 ? "SAMPLING":"BAR  \(Int(t/4)+1) / \(Int(span/4))"
-        text(status,side,460,12,c,94)
+        let status=part.section(at:t,beats:span)
+        if proof {
+            let figure=part.lead=="bass" ? "BASSLINE":part.lead=="riff" ? "SYNTH RIFF":"HOOK"
+            let name=status=="HOOK" ? "B   /   "+figure:status=="PADS" ? "A   /   PAD SOLO":
+                status=="LANDING" ? "B   /   FULL RECORD":status=="DRUMS" ? "B   /   DRUMS":"A   /   CAPTURE"
+            text(name,side,455,12,status=="PADS" ? gold:status=="HOOK" || status=="LANDING" ? red:c,194)
+            return
+        }
+        text(status=="PADS" ? "PAD SOLO":status,side,460,12,c,94)
         button("TAKE OVER",R(x:side+98,y:454,width:96,height:28),gold,false,11){[unowned self] in self.launch()}
     }
 }

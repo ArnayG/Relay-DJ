@@ -6,9 +6,17 @@ struct VocalPhrases {
     let words:[Word],stem:VocalStem?
     let beat:Double,grid:Double,duration:Double
     let map:PhraseMap?
+    // Prefix end times let us find a held note underneath later ad-libs.
+    // Build once per guide. Each query is logarithmic in the word count.
+    private let sungUntil:[Double]
     init(_ side:ScoredSide,_ words:[Word]) {
         self.words=words;stem=side.stem;beat=side.beat;grid=side.grid
         duration=side.length;map=side.map
+        var end = -8.0
+        sungUntil=words.map { w in
+            if w.confidence>=0.38 {end=max(end,w.end)}
+            return end
+        }
     }
     var available:Bool {!words.isEmpty || (stem?.voicedSeconds ?? 0)>0}
     private func first(_ t:Double)->Int {
@@ -20,9 +28,10 @@ struct VocalPhrases {
         return a
     }
     func active(_ t:Double,_ stop:Double)->Bool {
+        guard stop>t else{return false}
         if let stem,stem.voiced(t,stop)>0.08 {return true}
         let i=first(stop)
-        return i>0 && words[i-1].end>t && words[i-1].confidence>=0.38
+        return i>0 && sungUntil[i-1]>t
     }
     /// Measure an uninterrupted opening in the isolated voice. The text
     /// alone often ends while a vowel or a harmony is still on the record.
@@ -38,24 +47,40 @@ struct VocalPhrases {
         return (max(0,t-Double(a)*h),max(0,Double(b)*h-t))
     }
 
+    struct Edge {
+        let pre,post:Double
+        let stop,cut,joined,complete:Bool
+        var breaksLine:Bool {cut || joined}
+    }
+    func lyricEdge(_ t:Double)->Edge {
+        let i=first(t),last=i>0 ? words[i-1]:nil,next=i<words.count ? words[i]:nil
+        let left=t-(i>0 ? sungUntil[i-1]:-8),right=(next?.start ?? (duration+8))-t
+        let cut=left < -0.018
+        let stop=last?.word.last.map{".?!।…！？".contains($0)} ?? false
+        let authored=last?.line != nil && last?.line==next?.line
+        // ASR has no line numbers. A sixteenth-note breath between two
+        // confident syllables is rarely a safe place to swap singers.
+        let packed=last?.line==nil && next?.line==nil && !stop &&
+            (last?.confidence ?? 0)>=0.5 && (next?.confidence ?? 0)>=0.5 &&
+            left+right<min(0.32,max(0.16,0.48*beat))
+        return Edge(pre:left,post:right,stop:stop,cut:cut,joined:authored || packed,
+                    complete:last?.line != nil && !authored)
+    }
+
     struct Seam {
         let quality:Double
         let clear:Bool,section:Bool,midLine:Bool
     }
     func seam(_ t:Double)->Seam {
         if !available {return Seam(quality:0,clear:true,section:true,midLine:false)}
-        let i=first(t),last=i>0 ? words[i-1]:nil,next=i<words.count ? words[i]:nil
-        let left=t-(last?.end ?? -8),right=(next?.start ?? (duration+8))-t
-        let cut=left < -0.018 && (last?.confidence ?? 0)>0.34
-        let joined=last?.line != nil && last?.line==next?.line
+        let edge=lyricEdge(t)
+        let left=edge.pre,right=edge.post,stop=edge.stop,cut=edge.cut,joined=edge.joined
         let (a,b)=silence(t)
         let pre=min(a,left),post=min(b,right)
         let open=pre>=0.024 && post>=0.055
         let rest=max(0,pre)+max(0,post)
         let gap=rest>=max(0.78,1.45*beat) && !joined
-        let before=last?.word.last
-        let stop=before.map{".?!।…".contains($0)} ?? false
-        let complete=last?.line != nil && !joined
+        let complete=edge.complete
         let across=(stem?.voiced(t-0.08,t+0.09) ?? 0)>0.53
         var q=0.0
         if cut {q-=6}
@@ -69,7 +94,7 @@ struct VocalPhrases {
             if gap && open {q+=2.9}
             if rest>=1.65 && open {q+=0.9}
         }
-        return Seam(quality:q,clear:open && !joined,section:gap && open,midLine:joined || cut || across)
+        return Seam(quality:q,clear:open && !joined && !across,section:gap && open && !across,midLine:joined || cut || across)
     }
 
     /// Do not turn a tiny breath in a verse into a cut. Search for the
@@ -81,7 +106,7 @@ struct VocalPhrases {
         let lower=starts.lowerBound,upper=starts.upperBound
         let center=requested ?? proposed
         let firstVocal=lower+offset
-        if requested==nil && !active(now-0.18,firstVocal+0.42) && !active(proposed+offset-0.24,proposed+offset+0.32) {return proposed}
+        if requested==nil && starts.contains(proposed) && !seam(proposed+offset).midLine && !active(now-0.18,firstVocal+0.42) && !active(proposed+offset-0.24,proposed+offset+0.32) {return proposed}
         var best=proposed,high = -Double.infinity
         let marks=map?.boundaries(from:lower+offset-beat,through:upper+offset+beat) ?? []
         let measured=map?.barPulses ?? []
@@ -93,7 +118,9 @@ struct VocalPhrases {
             let phrase=marks.first{abs($0.at-out)<beat*0.34}
             let focus=measured.contains{abs($0-out)<beat*0.25}
             let bar=abs((out-grid)/beat/4-((out-grid)/beat/4).rounded())<0.075
-            var merit=s.quality
+            // Prefer a complete line to any interior cut, even when a
+            // measured pulse lands in the middle of the outgoing vowel.
+            var merit=s.quality-(s.midLine ? 10:0)
             merit+=focus ? 0.86:bar ? 0.55:0
             merit+=min(0.86,(phrase?.weight ?? 0)*0.55)
             if requested==nil {
@@ -120,6 +147,18 @@ struct VocalPhrases {
             }
         }
         return best
+    }
+    // Both the deck and Suggested Next use this exact placement. A delay
+    // throw, a brake and a drum fill disturb the singer at different beats.
+    func place(start:Double,span:Double,offset:Double,now:Double,speed:Double,
+               window:ClosedRange<Double>?=nil,paired:Bool=false)->Double {
+        let lower=max(now+0.72*speed,(window?.lowerBound ?? 0)-span)
+        let upper=min(duration-span-0.08,window.map{$0.upperBound-span} ?? (lower+max(14*speed,26*beat)))
+        guard lower<=upper else{return start}
+        // A scored overlap is a pair of musical positions. Sliding just one
+        // record in pursuit of a longer rest can unpair them.
+        if paired && (lower...upper).contains(start) && !seam(start+offset).midLine {return start}
+        return release(proposed:start,starts:lower...upper,after:offset,playingFrom:now,near:window==nil ? nil:start)
     }
     func desk(_ kind:Int,from now:Double,speed:Double,proposed:Double,near target:Double?=nil)->Double {
         let span=DeskMotion.length(kind,pulse:beat/speed)*speed
@@ -160,20 +199,24 @@ extension Edit {
                  window:ClosedRange<Double>?=nil,saved:[Double]=[],limit:Double?=nil)->Edit {
         // A word match, a named pair, fitted loop, double drop or stem
         // arrangement depends on one exact piece of source audio.
+        if splitMove(kind),routine==nil,!manual {
+            // Freeze the same singer handoff for the mixer, screens, saved
+            // set and preview. Neither backing track nor hot cue moves.
+            var copy=self
+            copy.singerTurn=StemPhrasing(self,lyrics:(left,right)).voiceTurn
+            return copy
+        }
         if routine != nil || [9,16,20].contains(kind) || stemMove(kind) || splitMove(kind) || drumSource != nil {return self}
         let span=beats*a.beat
-        let lower=max(a.position+0.72*a.speed,(window?.lowerBound ?? 0)-span)
-        let upper=min(a.length-span-0.08,window.map{$0.upperBound-span} ?? (lower+max(14*a.speed,26*a.beat)))
-        guard lower<=upper else{return self}
-        let revised=left.release(proposed:start,starts:lower...upper,after:voiceRelease-start,
-                                  playingFrom:a.position,near:window==nil ? nil:start)
+        let revised=left.place(start:start,span:span,offset:voiceRelease-start,now:a.position,
+                               speed:a.speed,window:window,paired:liveExchange(kind))
         let first=lead*b.beat,last=b.length-4*b.beat-0.18
         var landing=hit
-        if kind==3,!manual,!saved.contains(where:{abs($0-voiceEntry)<0.16*b.beat}),
+        if [3,17,23].contains(kind),!manual,!saved.contains(where:{abs($0-voiceEntry)<0.16*b.beat}),
            let gap=BassPickup(a,start:revised,beats:Int(beats)),
            let later=gap.landing(b,hit:hit,beats:Int(beats),voice:right,limit:min(last,limit ?? last)) {
             landing=later
-        }else if !manual,first<last,!longOverlap(kind),![19,25].contains(kind) {
+        }else if !manual,first<last,!longOverlap(kind),![19,25,PitchArrange.style].contains(kind) {
             landing=right.opening(hit,offset:voiceEntry-hit,range:first...last)
         }
         if revised==start && landing==hit {return self}

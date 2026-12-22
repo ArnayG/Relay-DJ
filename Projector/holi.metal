@@ -22,6 +22,8 @@ float focalPlane(float2 uv,float4 mark) {
 kernel void gulal(constant Drive &u [[buffer(0)]],constant float2 &has [[buffer(1)]],
                   constant float4 *focusMarks [[buffer(2)]],
                   constant float &softness [[buffer(3)]],
+                  constant float4 &draw [[buffer(4)]],
+                  texture2d<float> brush [[texture(7)]],
                   texture2d<float> paper [[texture(0)]],texture2d<half,access::write> dst [[texture(1)]],
                   texture2d<float> clip [[texture(2)]],texture2d<float> sea [[texture(3)]],
                   texture2d<float> ink [[texture(4)]],
@@ -55,6 +57,7 @@ kernel void gulal(constant Drive &u [[buffer(0)]],constant float2 &has [[buffer(
         clear+=smoothstep(-.56f,.28f,d)*(1.f-smoothstep(.35f,3.65f,d));
     }
     float subject=max(focalPlane(f,focusMarks[0]),focalPlane(f,focusMarks[1]));
+    subject=max(subject,.98f*handFocus(f,draw,1.77778f));
     // Two wide dance shots where the leads are well inside the crowd.
     // Preserve a small island at the end of the alley between the hands.
     float walk=smoothstep(153.f,154.f,t)*(1.f-smoothstep(160.65f,161.2f,t))+
@@ -198,6 +201,9 @@ kernel void gulal(constant Drive &u [[buffer(0)]],constant float2 &has [[buffer(
             float fleck=exp2(-dot(delta,delta)*(125.f+270.f*seed));
             film+=.29f*power*(edge+.12f)*fleck*step(.7f,seed)*mix(dye,float3(1.7f,1.19f,.45f),seed);
         }
+    }
+    if(draw.x>0.f) {
+        film=wristPrint(film,brush,f,(1.f-.83f*has.x*footer)*smoothstep(.45f,.74f,m));
     }
     if(has.x>.5f){
         // Let the ornament dissolve at uneven depths into the colour

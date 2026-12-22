@@ -3,12 +3,16 @@ import AVFoundation
 /// An incoming note is measured in source time. Its pitch is the one heard
 /// after the planned key lock or vinyl-speed change has taken effect.
 struct PitchLanding:Equatable {
-    let at,beat,shift:Double
+    let at,beat,shift,outputBeat:Double
     let key:String
+    #if !PITCH_CHECK
+    var part=LeadPhrase.Part.selected
+    #endif
 
     init(at:Double,beat:Double,key:String,speed:Double,locked:Bool,shift:Int) {
         self.at=max(0,at)
         self.beat=beat
+        outputBeat=speed.isFinite && speed>0 ? beat/speed:beat
         let tuning=locked ? Double(shift):speed>0 && speed.isFinite ? 12*log2(speed):0
         self.shift=tuning
         let octave=Int(tuning.rounded())%12
@@ -24,7 +28,7 @@ struct PitchLanding:Equatable {
 
     func sameSound(as other:Self)->Bool {
         abs(at-other.at)<0.001 && abs(beat-other.beat)<0.00001 &&
-            abs(shift-other.shift)<0.001 && key==other.key
+            abs(shift-other.shift)<0.001 && abs(outputBeat-other.outputBeat)<0.00001 && key==other.key
     }
 }
 
@@ -58,7 +62,9 @@ struct PitchPlan {
     let revision:Int
 
     static func destination(_ b:SongSide,key:String,at time:Double)->PitchLanding {
-        PitchLanding(at:time,beat:b.beat,key:key,speed:b.speed,locked:b.locked,shift:b.shift)
+        var hit=PitchLanding(at:time,beat:b.beat,key:key,speed:b.speed,locked:b.locked,shift:b.shift)
+        hit.part=b.pitchPart
+        return hit
     }
 
     static func destination(_ edit:Edit,key:String)->PitchLanding {
@@ -68,7 +74,7 @@ struct PitchPlan {
 
     /// Use the same phrase and stem planners as the transport. Their
     /// potentially expensive searches must not run on the main or audio queue.
-    func resolve()->PitchLanding {
+    func resolve(pitch:Double?=nil,duration:Double=0)->PitchLanding {
         if let exact {return exact}
         func landing(_ at:Double)->PitchLanding {Self.destination(b,key:rawKey,at:at)}
         func entry(_ lead:Int)->Double? {
@@ -89,7 +95,9 @@ struct PitchPlan {
         if manual && style != 16 {return landing(b.position)}
         if style==PitchArrange.style {
             let preferred=entry(0) ?? b.map?.entry(near:b.position,leadBeats:0) ?? b.position
-            let line=PitchArrange.choose(b,preferred:preferred,hints:hints,words:right,
+            let point=landing(preferred)
+            let cues=PitchCues(captured:pitch,duration:duration,part:point.part,shift:point.shift,beat:point.outputBeat)
+            let line=PitchArrange.choose(b,cues:cues,preferred:preferred,hints:hints,words:right,
                                          limit:min(b.length*0.60,b.length-35))
             return landing(line?.hit ?? preferred)
         }
@@ -194,9 +202,9 @@ extension Booth {
         let left=transcripts[source.track.index] ?? [],right=transcripts[target.track.index] ?? []
         var hash=Hasher()
         hash.combine(ObjectIdentifier(a.pcm));hash.combine(ObjectIdentifier(b.pcm))
-        hash.combine(key);hash.combine(b.beat);hash.combine(b.grid)
+        hash.combine(key);hash.combine(b.beat);hash.combine(b.grid);hash.combine(exact?.part ?? b.pitchPart)
         if let exact {
-            hash.combine(exact.at);hash.combine(exact.shift)
+            hash.combine(exact.at);hash.combine(exact.shift);hash.combine(exact.outputBeat)
         } else {
             hash.combine(kind);hash.combine(chosen);hash.combine(manual);hash.combine(b.position)
             hash.combine(b.cents);hash.combine(a.cents);hash.combine(a.speed);hash.combine(b.speed)

@@ -231,7 +231,14 @@ extension Booth {
                 let edit=exchange?.edit ?? into.edit
                 let step=edit.map{AssistTiming.phase($0.step(p),from:1-a.to)}
                 let direction=AssistTiming.direction(1-a.to)
-                status(direction+"    "+(edit?.label ?? moveNames[a.kind]),delay>0 ? (VocalPhrases(SongSide(decks[1-a.to]),transcripts[decks[1-a.to].track.index] ?? []).active(decks[1-a.to].position-0.2,decks[1-a.to].position+0.25) ? "Finishing vocal phrase":"Waiting for entry"):step ?? ("Crossfade"+masking),mint)
+                let waiting:String
+                if delay>0 {
+                    let d=decks[1-a.to],at=d.position,index=d.track.index
+                    let stem=(d.track.stem?.voiced(at-0.2,at+0.25) ?? 0)>0.08
+                    let text=wordTimelines[index]?.cursor(transcripts[index] ?? [],at:at+0.25,since:at-0.2).active != nil
+                    waiting=stem || text ? "Finishing vocal phrase":"Waiting for entry"
+                }else{waiting=step ?? ("Crossfade"+masking)}
+                status(direction+"    "+(edit?.label ?? moveNames[a.kind]),waiting,mint)
                 box(R(x:left,y:624,width:width,height:3),border)
                 box(R(x:left,y:624,width:width*p,height:3),mint)
                 // Keep the queue's Hold target inert once audio is armed.
@@ -260,7 +267,7 @@ extension Booth {
             } else {
                 if let tip=tips.first(where:{$0.style==style}) ?? tips.first {
                     text(moveSteps[style],left,585,13,white,width)
-                    let why=tip.why.components(separatedBy:"   /   ").first ?? tip.why
+                    let why=tip.shortReason
                     text("★ "+moveNames[tip.style]+"  ·  "+why,left,605,12,mint,width)
                 } else {
                     status(moveSteps[style],moveNames[suggested]+"  /  "+(rationale.components(separatedBy:" • ").first ?? rationale))

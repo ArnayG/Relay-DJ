@@ -25,7 +25,7 @@ struct Track {
         } else {try buffer.matchTrackLoudness()}
         return buffer
     }
-    private func decodeSource() throws -> AVAudioPCMBuffer {
+    func decodeSource() throws -> AVAudioPCMBuffer {
         if let file {
             let f = try AVAudioFile(forReading:file)
             let fmt=f.processingFormat

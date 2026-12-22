@@ -6,6 +6,11 @@ struct VocalStem:Decodable {
     let version:Int,path:String,modified:Double,size:Int,frames:Int,sampleRate:Int
     let hop:Double,activity:[Double],voicedSeconds:Double
     let lyricStatus:String?,wordCount:Int?
+    // This local measurement is never taken from the stem metadata JSON.
+    private(set) var lead:LeadSheet? = nil
+    enum CodingKeys:String,CodingKey {
+        case version,path,modified,size,frames,sampleRate,hop,activity,voicedSeconds,lyricStatus,wordCount
+    }
     private var url:URL?
     private var activeTicks:[Int]?
     func supports(_ word:Word)->Bool {
@@ -25,6 +30,7 @@ struct VocalStem:Decodable {
         let wav=dir.appendingPathComponent(original.lastPathComponent+".wav")
         guard FileManager.default.fileExists(atPath:wav.path) else{return nil}
         stem.url=wav
+        stem.lead=LeadCache.read(original,root,frames:stem.frames)
         var ticks=[0]
         ticks.reserveCapacity(stem.activity.count+1)
         for level in stem.activity {ticks.append(ticks.last!+(level>=0.5 ? 1:0))}

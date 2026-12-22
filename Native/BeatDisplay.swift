@@ -24,7 +24,7 @@ extension Booth {
         // The library applies the DJ's per-track lyric offset to transcripts.
         // Use every word, including short words excluded from Wordplay.
         if let words=displayWords(track.index),!words.isEmpty {
-            lane.words(words,offset:pendingLyricOffset(track))
+            lane.words(words,offset:pendingLyricOffset(track),timeline:wordTimelines[track.index])
         }
         if let slide=lyricSlide,slide.side==i,slide.key==track.key {
             let badge=R(x:8,y:lane.lyricY,width:140,height:17)
@@ -174,17 +174,12 @@ private struct BeatLane {
             text("\(current/4+1).\(current%4+1)",18,rulerY-0.5,12,white,40,.center,true)
         }
     }
-    func words(_ words:[Word],offset:Double) {
+    func words(_ words:[Word],offset:Double,timeline:WordTimeline?) {
         let heard=self.heard-offset
         fill(0,lyricY,1400,17,bg)
         // Locate the word at the engine's audible source position. Binary
         // search is independent of seeking, changing rate and looping back.
-        var low=0,high=words.count
-        while low<high {
-            let middle=(low+high)/2
-            if words[middle].start<=heard {low=middle+1}else{high=middle}
-        }
-        let active=low>0 && words[low-1].end>heard ? low-1:nil
+        let (low,active)=(timeline ?? WordTimeline(words)).cursor(words,at:heard)
         let pivot=active ?? low
         let timingY=side==0 ? 140.0:207.0
         let quiet=tint.withAlphaComponent(0.56)
@@ -212,7 +207,9 @@ private struct BeatLane {
                 fill(start,timingY,max(1,end-start-1),1,singing ? white:quiet)
                 fill(start,side==0 ? timingY:timingY-2,1.5,3,singing ? white:tint)
                 edge=direction==1 ? left+width+1:left-1
-                k+=direction
+                // After a short answer ends, the longer word can become
+                // active again. Keep the finished answer off the future lane.
+                k=singing && direction==1 ? low:k+direction
             }
         }
     }

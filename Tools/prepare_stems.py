@@ -1,6 +1,5 @@
 """Build reusable, local 44.1 kHz vocal stems and conservative vocal activity cues."""
 import argparse
-import collections
 from contextlib import ExitStack
 import fcntl
 import hashlib
@@ -18,13 +17,12 @@ import soundfile
 
 from isolate import (BUILD, CACHE, HOP, RATE, background_mode, bass_cached, bass_files,
                      bass_signal, cached, files, original, prepare, stereo_files, to_speech, torch)
+from prepare_library import AUDIO, recording_inputs
 from transcribe import (CLI, ROOT, language_for, one, priority, publish_status,
                         speech_model, vocal_context, vocal_material)
 
-AUDIO = {".wav", ".mp3", ".flac", ".aiff", ".aif", ".m4a", ".aac"}
 
-
-def paths(requested):
+def paths(requested, failures=None):
     songs = list(requested)
     if not songs:
         # The app already knows which external tracks are in this library.
@@ -44,14 +42,11 @@ def paths(requested):
             indexed.add(p.resolve())
         else:
             print("Skipping missing or unsupported path", p, flush=True)
-    keys = collections.defaultdict(list)
-    for file in sorted(indexed):
-        entries = keys[unicodedata.normalize("NFC", file.name).casefold()]
-        if not entries or not file.samefile(entries[0]):
-            entries.append(file)
-    duplicates = [str(items) for items in keys.values() if len(items) > 1]
-    if duplicates:
-        raise ValueError("Distinct recordings need unique names: " + ", ".join(duplicates))
+    ready, skipped = recording_inputs(sorted(indexed))
+    if failures is not None:
+        failures.update(skipped)
+    if skipped and not ready:
+        raise ValueError("No eligible recordings. Check the skipped filenames above.")
     tags = BUILD / "genres.json"
     genres = json.loads(tags.read_text()) if tags.exists() else {}
 
@@ -69,7 +64,7 @@ def paths(requested):
         tier = (5 if str(p) in hidden else 0 if rank < 6 else 1 if custom<100 else
                 4 if p.parent.name == "Party" else 2 if "Dance" in genres.get(p.name, ()) else 3)
         return tier, custom, rank, name
-    return sorted((items[0] for items in keys.values()), key=order)
+    return sorted(ready, key=order)
 
 
 def audio_check(path, info, bass=False):
@@ -246,20 +241,22 @@ def run(args):
     if args.bass:
         from bass_map import ensure_map
     started = time.monotonic()
-    picks = paths(args.tracks)
+    failures = {}
+    picks = paths(args.tracks, failures)
+    total = len(picks) + len(failures)
     if not picks:
         raise ValueError("No songs found. Run Relay to index the library, or specify files.")
     if args.limit:
         picks = picks[:args.limit]
     print("Preparing", len(picks), "recordings on",
           "CPU" if args.cpu or not torch.backends.mps.is_available() else "Metal", flush=True)
-    done, failures = {}, {}
+    done = {}
     folder = BUILD / "bass-audio" if args.bass else CACHE
     output = folder / ("audit.json" if args.verify else "report.json")
 
     def save_report(**extra):
         if not args.tracks and args.limit is None:
-            summary = dict(tracks=len(picks), complete=done, failed=failures,
+            summary = dict(tracks=total, complete=done, failed=failures,
                            elapsed=round(time.monotonic() - started, 1), **extra)
             atomic_json(output, summary)
             if args.bass and args.lyrics and "wordAlignment" in extra:

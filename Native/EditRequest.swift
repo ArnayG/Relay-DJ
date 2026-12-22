@@ -18,8 +18,19 @@ struct EditRequest {
         guard let raw=makeOriginal() else{return nil}
         // Keep the measured riff exactly where the pads found it. Only
         // the start on A may move to let the singer finish.
-        return raw.phrased(VocalPhrases(source,wordsA),VocalPhrases(incoming,wordsB),
+        var edit=raw.phrased(VocalPhrases(source,wordsA),VocalPhrases(incoming,wordsB),
                            manual:manual || raw.kind==PitchArrange.style,saved:entries.saved)
+        if edit.kind==PitchArrange.style {
+            if let plan=PitchArrange.confirmed(edit,automatic:!manual) {
+                edit.pitchPlan=plan
+            } else {
+                guard !chosen else{message=PitchArrange.unavailable;return nil}
+                message="No clean one-cue fit • echo to downbeat"
+                return Edit(source,incoming,kind:18,manualCue:manual)?.phrased(
+                    VocalPhrases(source,wordsA),VocalPhrases(incoming,wordsB),manual:manual,saved:entries.saved)
+            }
+        }
+        return edit
     }
     private mutating func makeOriginal()->Edit? {
         var target=incoming
@@ -27,14 +38,37 @@ struct EditRequest {
             guard source.known,target.known,match.synced else {
                 message="Pitch Play needs two beat grids and similar BPM";return nil
             }
-            let preferred=entry(0) ?? target.map?.entry(near:target.position,leadBeats:0) ?? target.position
-            let riff=manual ? nil:PitchArrange.choose(target,preferred:preferred,hints:entries,words:wordsB,
-                limit:min(target.length*0.60,target.length-35))
-            target.preferredEntry=riff?.hit ?? preferred
-            if !chosen && (riff==nil || !match.compatible) {
-                message="No clear riff at this cue • echo to downbeat"
+            guard let seed=Edit(source,target,kind:style,manualCue:manual) else {
+                message="No room for the pads • try Echo";return nil
+            }
+            let preferred=manual ? target.position:entry(0) ?? seed.hit
+            // Pressing a technique explicitly still leaves the choice of
+            // riff to the planner. Only a DJ-pinned B cue overrides that
+            // choice. Sample the actual A phrase after the vocal adjustment.
+            let guide=VocalPhrases(source,wordsA)
+            let start=guide.place(start:seed.start,span:seed.beats*source.beat,
+                offset:seed.voiceRelease-seed.start,now:source.position,speed:source.speed)
+            guard manual || !guide.seam(start+4*source.beat).midLine else{
+                if chosen {message="No clean vocal break for the pads";return nil}
+                message="Finish the vocal • echo to downbeat"
                 return Edit(source,target,kind:18,manualCue:manual)
             }
+            let cues=PitchArrange.source(source,start:start,part:target.pitchPart,
+                                         from:source.cents,to:target.cents)
+            guard chosen || match.compatible,
+                  let riff=PitchArrange.choose(target,cues:cues,preferred:preferred,hints:entries,words:wordsB,
+                      limit:manual ? target.length:min(target.length*0.60,target.length-35),
+                      fixed:manual,bars:seed.bars,automatic:!manual) else {
+                if chosen {
+                    if source.stem?.lead==nil || target.stem?.lead==nil {
+                        message="Pitch Play needs prepared instrument notes on both decks"
+                    } else {message=PitchArrange.unavailable}
+                    return nil
+                }
+                message="No clean one-cue fit • echo to downbeat"
+                return Edit(source,target,kind:18,manualCue:manual)
+            }
+            target.preferredEntry=riff.hit
         }
         if style==16 {
             guard match.synced else{message="Loop Swap needs close tempos • try Tempo Ramp";return nil}

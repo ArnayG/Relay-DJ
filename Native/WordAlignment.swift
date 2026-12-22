@@ -38,7 +38,7 @@ struct WordAlignment:Decodable {
             guard abs(row[1]-word.start)<0.00001,abs(row[2]-word.end)<0.00001,
                   abs(start-word.start)<=0.55001,abs(end-word.end)<=0.55001,
                   start>=0,start<end,end<=duration+0.00001 else{return selected}
-            corrected[i]=Word(word:word.word,start:start,end:end,confidence:word.confidence)
+            corrected[i]=Word(word:word.word,start:start,end:end,confidence:word.confidence,line:word.line)
             previous=i
         }
         var result=[Word]()

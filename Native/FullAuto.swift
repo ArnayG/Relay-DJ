@@ -26,10 +26,14 @@ final class AutoRun {
         for (i,pick) in picks.enumerated() {
             let track=pick.track
             guard !seen.contains(track.song.record),!failed.contains(track.key) else{continue}
-            var merit = -Double(i)*0.8
-            if pick.routine != nil {merit+=6}
+            guard pick.score.isFinite else{continue}
+            // Page positions are deliberately stable as the song plays.
+            // Let measured fit win over a row held near the top.
+            var merit=clamp(pick.score,-4,22)-0.085*Double(i)
+            if pick.arrangementTitle != nil {merit+=6}
             if !track.song.artist.isEmpty && artists.contains(track.song.artist) {merit-=5}
             if recent.last==pick.style {merit-=3}
+            merit-=0.56*Double(recent.suffix(5).filter{$0==pick.style}.count)
             if pick.style==2 {merit-=5}
             if track.discovery && !starred.contains(track.key) && seen.count%6 != 0 {merit-=4}
             if merit>high {winner=pick;high=merit}
@@ -165,7 +169,7 @@ extension Booth {
         let keys=Set(eligible.map(\.key))
         var choice:Pick?
         if hasLivePickSource {
-            choice=run.best(shortlist.rows.filter {keys.contains($0.track.key) && ($0.cue?.at ?? .infinity)>d.position},
+            choice=run.best(shortlist.rows.filter {keys.contains($0.track.key) && $0.available(at:d.position,beat:d.beat)},
                             starred:starred,recent:recentMoves)
         }
         // This also covers a two-song crate: Suggested Next intentionally

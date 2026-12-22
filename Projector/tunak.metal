@@ -77,6 +77,8 @@ kernel void tunakPrint(constant Drive &u [[buffer(0)]],
                        constant float2 &has [[buffer(1)]],
                        constant float4 *marks [[buffer(2)]],
                        constant float &softness [[buffer(3)]],
+                       constant float4 &draw [[buffer(4)]],
+                       texture2d<float> brush [[texture(7)]],
                        texture2d<float> paper [[texture(0)]],
                        texture2d<half,access::write> dst [[texture(1)]],
                        texture2d<float> clip [[texture(2)]],
@@ -124,6 +126,7 @@ kernel void tunakPrint(constant Drive &u [[buffer(0)]],
         }
         float2 f=emberGate(frame+fold*float2(.14f,.23f)*veil);
         float focus=max(emberPortrait(f,marks[0]),emberPortrait(f,marks[1]))*(1.f-veil);
+        focus=max(focus,handFocus(f,draw,1.33333f)*(1.f-veil));
         float3 main=clip.sample(imageLinear,f).rgb;
         float3 prior=recent.sample(imageLinear,f).rgb;
         float3 longAgo=distant.sample(imageLinear,f).rgb;
@@ -172,14 +175,9 @@ kernel void tunakPrint(constant Drive &u [[buffer(0)]],
         film+=light*light*(.22f+.34f*fog)*(1.f-focus*.9f);
         film+=halo*sq(max(0.f,fog-.24f))*(.069f+.32f*wing+.09f*split);
         film+=excess*speed*(.29f+.17f*gauze)*(1.f-focus)*(.42f+halo);
-        // Dry brush seams run along the changing outline of each sleeve.
-        // The lift follows actual high-frequency motion, never a beat oscillator.
-        float2 nib=grainUV*float2(.003f,-.0036f);
-        float3 gradient=clip.sample(imageLinear,emberGate(f+nib)).rgb-clip.sample(imageLinear,emberGate(f-nib)).rgb;
-        float brush=smoothstep(.12f,.71f,length(gradient))*smoothstep(.22f,.73f,activity);
-        float path=gauze*.57f+.34f*p.y+.18f*(f.x-motion.x);
-        float trace=1.f-smoothstep(.006f,.069f,abs(path-.15f-.43f*fract(motion.w*.55f)));
-        film+=(.34f+gold)*brush*trace*(.22f+.55f*u.high)*(1.f-focus)*(1.f-wing);
+        if(draw.x>0.f) {
+            film=wristPrint(film,brush,f,(1.f-wing)*(1.f-.84f*footer));
+        }
         // Strands of colour follow the spinning surface in the original chorus.
         // Its rotation is tied to the shot clock, never an alternating flash.
         float dye=smoothstep(83.4f,85.1f,shot.x)*(1.f-smoothstep(103.f,104.6f,shot.x));

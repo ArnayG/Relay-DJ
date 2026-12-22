@@ -29,6 +29,9 @@ final class DakitiFootage {
         let tones:[Int]
     }
     private var ring=[Exposure]()
+    // Use the presentation time of the actual decoded image. A hold or a
+    // shortened edit can move quite differently from the deck's counter.
+    var decodedTime:Double? {ring.last?.time}
     private let frame:Double
     private var last = -1.0
 

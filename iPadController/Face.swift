@@ -130,7 +130,7 @@ private struct Painter {
                 if d.pitchBusy == true { guide = "PREPARING" }
                 else if d.pitchReady != true { guide = "CAPTURE A CLIP" }
                 else if d.pitchPattern.isEmpty { guide = "PADS READY" }
-                else { guide = d.pitchPattern.map { String($0+1) }.joined(separator:"  ") }
+                else { guide = d.pitchPattern.prefix(8).map { String($0+1) }.joined(separator:" ") }
                 text(guide,x+226,122,15,d.pitchReady == true && d.pitchBusy != true ? c : gray,140,true,.leading)
             } else if d.quantized != nil {
                 if d.tempo > 0 && d.bpm > 0 {
@@ -290,7 +290,7 @@ private struct Painter {
         gradient(cap,blend(0.10,1),blend(0.26,0),2)
         box(cap.minX+2,cap.minY+1,cap.width-4,1,Color.white.opacity(0.21))
         box(cap.minX+1,cap.maxY-2,cap.width-2,2,Color.black.opacity(0.46))
-        guard p.enabled else {
+        guard p.enabled || (pitch && deck.pitchPrinted == true) else {
             text(p.label,x,y,14,gray.opacity(0.45),r.width-12,true)
             return
         }
@@ -387,9 +387,13 @@ private struct Painter {
         case "pad" where deck.pitchSelected:
             let index = Int(p.value)
             text(String(index+1),r.minX+11,r.minY+13,12,p.lit ? ink : next ? amber : gray,12,true)
-            box(r.minX+21,r.minY+11,r.width-29,next ? 4:2,next ? amber : p.lit ? paper : color,1)
+            if index == deck.pitchReference {
+                text("CUE",x+7,r.minY+13,11,p.lit ? ink : next ? amber : paper,32,true)
+            } else {
+                box(r.minX+21,r.minY+11,r.width-29,next ? 4:2,next ? amber : p.lit ? paper : color,1)
+            }
             text(p.label,x,y+6,21,p.lit ? ink : next ? amber : paper,r.width-10,true)
-        case "pad","mode":
+        case "pad","mode","pitchPart":
             if p.lit { box(r.minX+7,r.minY+6,r.width-14,3,color,1) }
             text(p.label,x,y+1,pad ? 21 : 15,p.lit && !pad ? color : paper,r.width-12,true)
         case "stem":

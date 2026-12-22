@@ -31,6 +31,18 @@ struct VocalPlan {
             }
             fallback+=a.beat*4
         }
+        // A release on beat three can preserve an entire sung line when
+        // all the downbeats cut through it. Keep a bar anchor on a tie.
+        if vocalA.available {
+            let unit=2*a.beat
+            var half=a.grid+ceil((exits.lowerBound-a.grid)/unit)*unit
+            while half<=exits.upperBound {
+                if !exitPoints.contains(where:{abs($0.at-half)<0.03}) {
+                    exitPoints.append(.init(at:half,weight:-0.55,rise:0))
+                }
+                half+=unit
+            }
+        }
         var bestA:Double?,scoreA = -Double.infinity
         for anchor in exitPoints {
             let end=anchor.at,start=end-length*a.beat
@@ -42,6 +54,7 @@ struct VocalPlan {
             // Score the point the old vocalist is actually removed. On a
             // hook tease that is near beat two, well before the landing.
             let handoff=start+EnvelopeTiming.voiceOut(style,beats:length)*a.beat
+            guard !vocalA.seam(handoff).midLine else{continue}
             let severed=sa.voiced(handoff-0.18,handoff)*sa.voiced(handoff,handoff+0.18)
             let fit:Double
             switch style {
@@ -81,6 +94,10 @@ struct VocalPlan {
             let hook=b.stem?.voiced(hit,hit+2*b.beat) ?? 0
             let impact=y.bass(at:hit,beats:4)
             let take=hit+EnvelopeTiming.voiceIn(style,beats:length)*b.beat
+            // A manually placed B cue is an explicit choice. Automatic
+            // pickups must enter at a line boundary, even on vocal trades
+            // where the lead arrives long before the backing track.
+            if manual==nil && vocalB.lyricEdge(take).breaksLine {continue}
             let pickup=b.stem?.voiced(take-0.32*b.beat,take) ?? 0
             let attack=b.stem?.voiced(take,take+0.36*b.beat) ?? 0
             let fit:Double

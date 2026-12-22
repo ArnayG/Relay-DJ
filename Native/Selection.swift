@@ -7,6 +7,16 @@ struct Pick {
     let track:Track,style:Int,why:String,score:Double,link:Connection?
     var routine:PairRoutine?
     var cue:PickCue?
+    var forecastReason:String?
+    var shortReason:String {forecastReason ?? why.components(separatedBy:"   /   ").first ?? why}
+    func expires(beat:Double)->Double? {
+        if let cue {return cue.at}
+        return link.map{$0.outTime-4*beat-1.1}
+    }
+    func available(at seconds:Double,beat:Double)->Bool {
+        guard let until=expires(beat:beat) else{return true}
+        return until>seconds
+    }
     var arrangementTitle:String? {cue?.album?.title ?? routine?.title}
 }
 struct Info:Decodable {
@@ -109,9 +119,8 @@ extension Booth {
             let area=pickRowRect(n),y=area.minY
             let focus=lock==nil ? white:muted
             let title=p.track.title,artist=p.track.genre
-            let reason=p.why.components(separatedBy:"   /   ")
             let technique=(p.arrangementTitle ?? moveNames[p.style]).uppercased()
-            let note=reason.first ?? p.why
+            let note=p.shortReason
             let bpm=p.track.bpm>0 ? String(format:"%.1f",p.track.bpm):"—"
             let key=p.track.tags?.key ?? ""
             let ink=lock==nil ? (p.arrangementTitle != nil || p.link != nil ? gold:colors[target]):muted
@@ -126,10 +135,10 @@ extension Booth {
                 text(key,1345,y+3+gap,12,muted,37,.right,true)
                 let detail=y+20+gap
                 text(technique,x,detail,p.arrangementTitle==nil ? 12:11,ink,125)
-                let cue=p.cue
-                text(note,1064,detail,p.arrangementTitle==nil ? 13:12,muted,cue==nil ? 319:243)
-                if let cue {
-                    let left=(cue.at-decks[programSide].position)/cue.tempo
+                let source=decks[programSide],deadline=p.expires(beat:decks[programSide].beat)
+                text(note,1064,detail,p.arrangementTitle==nil ? 13:12,muted,deadline==nil ? 319:243)
+                if let deadline {
+                    let left=(deadline-source.position)/max(0.01,Double(source.speed.rate))
                     let time=left>0 ? "IN "+timeString(ceil(left)):"PASSED"
                     text(time,1309,detail,11,left<6 ? gold:mint,72,.right,true)
                 }

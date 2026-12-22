@@ -4,16 +4,30 @@ import AVFoundation
 struct Caption {
     let words:[Word]
     var start:Double {words[0].start}
-    var end:Double {words.last!.end}
+    var end:Double {words.reduce(start){max($0,$1.end)}}
+    // All surfaces select the line by its first audible word. Keep the
+    // outgoing line until the next one actually starts, even in fast rap.
+    static func current(_ rows:[Caption],at t:Double,hold:Double=0.26)->(index:Int,end:Double)? {
+        guard t.isFinite else{return nil}
+        var lo=0,hi=rows.count
+        while lo<hi {
+            let i=(lo+hi)/2
+            if rows[i].start<=t {lo=i+1}else{hi=i}
+        }
+        guard lo>0 else{return nil}
+        let end=min(rows[lo-1].end+hold,lo<rows.count ? rows[lo].start:.infinity)
+        return t<end ? (lo-1,end):nil
+    }
+
     // Break on rests, punctuation or the width of a short vocal phrase.
     static func group(_ words:[Word])->[Caption] {
-        var result=[Caption](),run=[Word](),length=0
+        var result=[Caption](),run=[Word](),length=0,heldUntil=0.0
         for word in words {
-            if let last=run.last, word.start-last.end>0.58 || run.count==7 || length+word.word.count>33 ||
-                (run.count>=3 && [".","!","?"].contains(String(last.word.suffix(1)))) {
-                result.append(Caption(words:run));run=[];length=0
+            if let last=run.last, last.line != word.line || word.start-heldUntil>0.58 || run.count==7 || length+word.word.count>33 ||
+                (run.count>=3 && [".","!","?","।","！","？","…"].contains(String(last.word.suffix(1)))) {
+                result.append(Caption(words:run));run=[];length=0;heldUntil=0
             }
-            run.append(word);length+=word.word.count+1
+            run.append(word);length+=word.word.count+1;heldUntil=max(heldUntil,word.end)
         }
         if !run.isEmpty {result.append(Caption(words:run))}
         return result

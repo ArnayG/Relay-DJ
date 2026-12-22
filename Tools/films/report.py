@@ -8,6 +8,7 @@ from provenance import category, signature
 from sequence import screen,duration
 from pathlib import Path
 from panel_data import mapped
+from gesture_paths import events, album_intervals, authored_spans
 from search import directory as root, home, queue
 
 # Keep these checks consistent with the three hand-authored native readers.
@@ -38,6 +39,19 @@ def intact(row,cut):
             camera.is_file() and camera.stat().st_size==80*cut['frameCount'])
 
 
+def movement(row,cut):
+    if row['custom'] and row['record'] in AUTHORED:
+        folder,_=AUTHORED[row['record']]
+        key={'balam':'holi','dakiti-cut':'dakiti','tunak':'tunak'}[folder]
+        groups,stamp=events(root/'gestures',key,home/'.build'/folder/'Original.mp4')
+        return album_intervals(authored_spans(key,row['duration']),groups),stamp
+    if not cut or cut.get('sourceKind')=='Lyric video':
+        return [],None
+    key=cut['videoID']
+    groups,stamp=events(root/'gestures',key,root/'inbox'/(key+'.mp4'))
+    return album_intervals(screen(cut),groups),stamp
+
+
 def main():
     os.umask(0o077)
     rows=json.loads(queue.read_text())
@@ -49,6 +63,7 @@ def main():
     gallery={i['fileKey']:i for i in read('gallery.json',[])}
     types=Counter()
     breaks=passed=frames=checks=links=shows=0
+    motion=Counter()
     for r in sorted(rows,key=lambda x:x['title'].lower()):
         title=escape(r['title'])+' — '+escape(r['artist'])
         n=str(r['id'])
@@ -66,6 +81,10 @@ def main():
                 films.append(folder)
                 manual.append(watch(folder,title))
                 links+=int(manual[-1]!=title)
+                gestures=len(movement(r,cut)[0])
+                if gestures:
+                    motion[r['sha']]=gestures
+                    manual[-1]+=f" · {gestures} hand movements"
                 types['Custom music video edit']+=1
                 continue
         if cut and intact(r,cut):
@@ -94,8 +113,11 @@ def main():
                 else:timing='Review'
             link=watch(video,title)
             links+=int(link!=title)
+            gestures=len(movement(r,cut)[0])
+            if gestures:
+                motion[r['sha']]=gestures
             ordered=duration(screen(cut))/cut['duration']
-            ready.append(f"| {link} | {src} | {cut['coverage']:.1%} | {ordered:.1%} | {timing} | {cut['shots']} | {passages} | {outcome} |")
+            ready.append(f"| {link} | {src} | {cut['coverage']:.1%} | {ordered:.1%} | {timing} | {cut['shots']} | {gestures} | {passages} | {outcome} |")
             continue
         if not target:
             reason='No verified music video selected'
@@ -117,6 +139,8 @@ def main():
     count=len(ready)+len(manual)
     lines=['# Relay video library','',datetime.now().astimezone().strftime('%d %b %Y · %H:%M %Z'),'',
         f"**{count} of {len(rows)} playable recordings** have footage. {len(missing)} use the live lighting or scene program.",
+        f"{len(motion)} films have {sum(motion.values())} hand movements available in the album edit. "
+        "Light breaks, reduced motion and other live choices may hide a movement.",
         f"Glass wall has colour maps for {mapped(root,films)} of {count} films. It follows the audio when no map is available.",
         f"{passed} of {len(ready)} matched editions passed {frames} native frame checks. "
         f"{breaks} include optional phrase-length LED breaks.",
@@ -133,8 +157,8 @@ def main():
         'P90 shows the absolute timing difference at the 90th percentile of independently matched audio windows. '
         'It excludes device latency and lyric timing. Click a song to watch its local sample when available. '
         'Checks verify the Mac renderer can seek to the requested frames. They do not assess artistic quality.',
-        '', '| Song | Source | Matched time | In order | P90 | Shots | LED breaks | Frame checks |',
-        '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |']+ready+['']
+        '', '| Song | Source | Matched time | In order | P90 | Shots | Movements | LED breaks | Frame checks |',
+        '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |']+ready+['']
     output=home/'Previews/Video Library.md'
     output.parent.mkdir(exist_ok=True)
     tmp=output.with_suffix('.tmp')

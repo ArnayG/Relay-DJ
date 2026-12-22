@@ -1,5 +1,23 @@
 import AppKit
 import AVFoundation
+if CommandLine.arguments.dropFirst().first=="--check-planning" {exit(PlanningCheck.run())}
+if CommandLine.arguments.dropFirst().first=="--inspect-pads" {
+    let args=Array(CommandLine.arguments.dropFirst(2))
+    guard args.count==4,let hit=Double(args[1]),hit.isFinite,hit>=0 else{
+        print("Usage: Relay --inspect-pads <A edit start> <B desired entrance> <A file> <B file>")
+        exit(2)
+    }
+    exit(PlanningCheck.inspect([args[0],args[2],args[3]],entrance:hit))
+}
+if CommandLine.arguments.dropFirst().first=="--inspect-picks" {
+    exit(PlanningCheck.inspect(Array(CommandLine.arguments.dropFirst(2))))
+}
+// Offline library worker. Exit before creating an application or an audio graph.
+if CommandLine.arguments.dropFirst().first=="--measure-leads" {
+    exit(LeadCache.run(Array(CommandLine.arguments.dropFirst(2)),root:dataRoot) { url in
+        try Track(title:"",genre:"",bpm:0,file:url,index:0).decodeSource()
+    })
+}
 let app=NSApplication.shared
 class AppDelegate:NSObject,NSApplicationDelegate {
     var window:NSWindow!

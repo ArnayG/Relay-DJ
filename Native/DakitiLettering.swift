@@ -11,12 +11,8 @@ struct DakitiLettering:Equatable {
     var anchor:Double?=nil
     var canWriteByHand:Bool {words.allSatisfy { $0.text.allSatisfy { PenGlyph.pen($0) != nil } }}
     static func cue(_ lines:[Caption],at time:Double,look:inout StageFilm.Look) {
-        var lo=0,hi=lines.count
-        while lo<hi {
-            let mid=(lo+hi)/2
-            if lines[mid].start<=time+0.12 {lo=mid+1}else{hi=mid}
-        }
-        guard lo>0 else{return}
+        guard let timing=Caption.current(lines,at:time,hold:0.32) else{return}
+        var lo=timing.index+1
         // The DJ waveform wraps after seven words. Join those fragments
         // before splitting the projected call and response at punctuation.
         var index=lo-1
@@ -26,13 +22,13 @@ struct DakitiLettering:Equatable {
         }
         var words=lines[index..<lo].flatMap(\.words)
         let last=lines[lo-1].end
-        var end=min(last+0.32,lo<lines.count ? lines[lo].start-0.12:last+0.32)
+        var end=min(last+0.32,lo<lines.count ? lines[lo].start:last+0.32)
         func comma(_ w:Word)->Bool {w.word.hasSuffix(",")}
         if words.count>7,last-lines[index].start>3.25 {
             let n=words.count
             let cut=words.indices.first{ $0>=2 && $0<n-3 && comma(words[$0]) }.map{$0+1} ?? n/2
-            if time<words[cut].start-0.12 {
-                end=words[cut].start-0.12
+            if time<words[cut].start {
+                end=words[cut].start
                 words=Array(words.prefix(cut))
             } else {words=Array(words.dropFirst(cut))}
         }
@@ -367,21 +363,14 @@ extension DakitiLettering {
     // Use timed word boundaries throughout. Layout and line breaks are
     // anchored to the phrase so the words don't jump when the shot cuts.
     static func film(_ lines:[Caption], at t:Double, tunak:Bool, seed:Int) -> Self? {
-        var lo=0,hi=lines.count
-        while lo<hi {
-            let i=(lo+hi)/2
-            if lines[i].start<=t+0.095 {lo=i+1} else {hi=i}
-        }
-        guard lo>0 else{return nil}
-        let row=lines[lo-1]
-        let end=min(row.end+0.26,lo<lines.count ? lines[lo].start-0.095:row.end+0.26)
-        guard t<end,!row.words.isEmpty else{return nil}
+        guard let timing=Caption.current(lines,at:t) else{return nil}
+        let lo=timing.index+1,row=lines[timing.index],end=timing.end
         let chant=tunak && row.words.contains{["tunak","tunaka","तुनक"].contains($0.token)}
         let tokens=row.words.enumerated().map{ i,w -> Token in
             let next=i+1<row.words.count ? row.words[i+1].start:end
             let seconds=clamp(min(next,w.end)-w.start,0.11,0.5)
-            let start=min(end-0.18,w.start-0.095)
-            let length=min(0.28,seconds*0.66)
+            let start=max(row.start,w.start-min(0.045,seconds*0.22))
+            let length=max(0.025,min(0.25,seconds*0.60,end-start))
             let raw=w.word.lowercased()
             let stripped=raw.trimmingCharacters(in:CharacterSet(charactersIn:"()[]{}"))
             let word=chant && w.token=="toon" ? "tun":(stripped.isEmpty ? raw:stripped)

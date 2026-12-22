@@ -49,7 +49,11 @@ struct StageRouting {
                 // Conventional EQ moves keep their planned pivot. Stacked
                 // Drop holds the old lead after the kick has switched.
                 rhythm=turn
-                lead=e.kind==20 && e.progress<0.78 ? 1-e.to:turn
+                // Keep text on A for a stacked drop until the mid EQ
+                // hands over. A filter cut hands over just before halfway.
+                if e.kind==20 {lead=e.progress<0.74 ? 1-e.to:e.to}
+                else if e.kind==22 {lead=e.progress<0.472 ? 1-e.to:e.to}
+                else {lead=turn}
             }
         }
         let backing=pick(a.backing,b.backing,clock,rhythm)
@@ -175,11 +179,18 @@ final class Stage:NSView {
             }
         }else{themeTrack = -1;themeStart=0}
         let prior=shot
-        let transition=handoff(b,autoScene,reduced)
+        let planned=handoff(b,autoScene,reduced)
+        // Preparing B's shot is fine. Revealing its video or title while A
+        // is playing the riddle gives it away. Use the audible deck clock.
+        let hold=planned.map { s in
+            s.kind==PitchArrange.style && cue.i != s.to &&
+                (previewPair ?? b.decks[s.to].edit)?.pitchPerformance?.singleCue==true
+        } ?? false
+        let transition=hold ? nil:planned
         previousProgram=b.programSide
-        if let prior,transition==nil,abs(Double(prior.to)-cross)<0.04 {
+        if let prior,planned==nil,abs(Double(prior.to)-cross)<0.04 {
             autoScene=prior.incoming;lastPhrase=phrase
-        } else if phrase != lastPhrase && transition==nil {
+        } else if phrase != lastPhrase && planned==nil {
             lastPhrase=phrase
             let previous=b.spectra[cue.i].at(max(0,cue.now-4*deck.beat))
             let seed=Double(deck.track.index)*0.754877666+Double(bar/8)*0.618033989+Double(cue.i)*0.4123
@@ -313,12 +324,7 @@ final class Stage:NSView {
             guard showLyrics else{return false}
             if previewWord != nil {return true}
             guard playing,let lines=audience else{return false}
-            var lo=0,hi=lines.count
-            while lo<hi {
-                let m=(lo+hi)/2
-                if lines[m].start<=wordsAt {lo=m+1}else{hi=m}
-            }
-            return lo>0 && wordsAt<=lines[lo-1].end+0.42
+            return Caption.current(lines,at:wordsAt,hold:0.42) != nil
         }
         var filmOwnsLyrics=false
         var gotFilm=false
@@ -371,7 +377,10 @@ final class Stage:NSView {
             let wall=chosen < 0 || WallScenes.wall.contains(chosen)
             if !wall {box(R(x:-width/2,y:-height/2,width:width,height:height),color(0x03040c))}
             let turn=reduced || wall ? 0:0.055*sin(beat*pi/8+Double(chosen))*sin(t*0.81)
-            let zoom=chosen <= -5 ? 1.0:1+abs(offset)+abs(turn)*1.9+hit*(chosen==13 || chosen>=22 ? 0.015:0.078)
+            // Leave the camera steady on ordinary kicks. Reserve a small
+            // push for the downbeat of a four-bar phrase with real bass.
+            let push=playing && !reduced && bass>0.58 ? exp(-3.4*beat.truncatingRemainder(dividingBy:16))*bass:0
+            let zoom=chosen <= -5 ? 1.0:1+abs(offset)+abs(turn)*1.9+push*0.012
             g.rotate(by:turn)
             g.scaleBy(x:zoom,y:zoom)
             let phase=t+offset*1.6
@@ -418,7 +427,7 @@ final class Stage:NSView {
                     air:.init(Float(p),Float(old),Float(at),words ? 1:0),
                     lyricReference:chosen == -7 ? live.track.file.map{TrackAnalysis.hash($0.path)}:nil)
                 if words,chosen == -6,let rows=audience {
-                    look.lettering=DakitiLettering.film(rows,at:at-delay,tunak:true,seed:0)
+                    look.lettering=DakitiLettering.film(rows,at:wordsAt,tunak:true,seed:0)
                 }
                 if words,chosen == -7,previewTime != nil {
                     let proof=StageFilm.InkProof()
@@ -569,7 +578,24 @@ final class Stage:NSView {
     }
 
     private func source(_ b:Booth)->StageRouting.Cue {
+        func pitch(_ e:Edit,_ z:Double,_ to:Int,_ playing:Bool)->StageRouting.Cue? {
+            guard e.kind==PitchArrange.style,z>=0,let part=e.pitchPerformance,part.span != nil else{return nil}
+            let incoming=e.incoming(at:z*e.unit)
+            if z>=e.beats {return .mapped(to,incoming,playing:playing)}
+            if part.singleCue {
+                return .mapped(1-to,e.start+z*e.a.beat,suppress:z>=4,playing:playing)
+            }
+            if let call=part.call,z>=call,z<e.beats-Double(part.span ?? 0) {
+                return .mapped(to,incoming,bridge:true,suppress:part.lead != "voice",playing:playing)
+            }
+            // During the solo the recording is silent. The pad gates take
+            // over the light, so never print the next verse over them.
+            let answer=z>=e.beats-Double(part.span ?? 0)
+            if answer {return .mapped(to,incoming,suppress:true,playing:playing)}
+            return .mapped(1-to,e.start+z*e.a.beat,suppress:z>=4,playing:playing)
+        }
         if let previewTime {
+            if let e=previewPair,let cue=pitch(e,(previewTime-e.start)*e.beats/e.overlap,1,true) {return cue}
             if let e=previewPair,let at=previewIncomingTime,e.isLoopExchange {
                 let z=(previewTime-e.start)*e.beats/e.overlap
                 let turn=z>=e.beats*0.5
@@ -591,6 +617,7 @@ final class Stage:NSView {
             let hit=edit.unit*edit.beats
             if t>0 && t<hit {
                 let z=t/edit.unit
+                if let cue=pitch(edit,z,plan.to,player.running) {return cue}
                 if edit.kind==29 && ((2..<4).contains(z) || (5..<6).contains(z)) {
                     return .mapped(plan.to,edit.incoming(at:t),bridge:true,playing:player.running)
                 }
@@ -625,7 +652,8 @@ final class Stage:NSView {
         }
         var exchange:(to:Int,progress:Double,kind:Int)?
         if let plan=b.auto,let live=b.exchange,plan.len>0 {
-            exchange=(plan.to,(b.clock-plan.at)/plan.len,live.edit.kind)
+            let delay=clamp(b.decks[plan.to].player.outputPresentationLatency,0,1.5)
+            exchange=(plan.to,(b.clock-plan.at-delay)/plan.len,live.edit.kind)
         }
         // Split moves and mashups publish the current stem masks to the UI.
         // Use those snapshots, without touching the automation timer or PCM.

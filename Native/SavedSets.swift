@@ -10,6 +10,7 @@ struct SavedSet:Codable {
         let frames:Int,bass:BassMatch?,routineID:String?
         let drumSource:DrumSource?
         let pitchPerformance:PitchPerformance?
+        let singerTurn:Double?
         // Optional because existing manifests predate the new renderers.
         // Mark each handoff separately so Save As and single-row revisions
         // preserve the provenance of every untouched clip.
@@ -27,6 +28,7 @@ struct SavedSet:Codable {
             loopVocalMask=row.banks?.vocalMask
             at=row.at;cue=row.cue;grid=row.grid;length=row.length;bpm=row.track.bpm
             style=row.style;reason=row.reason;tempo=row.tempo;shift=row.shift;locked=row.locked
+            singerTurn=row.singerTurn
             routineID=row.routine?.id;bars=row.blendBars;span=row.span;frames=Int(row.clip?.frameLength ?? 0);bass=row.bassMatch
         }
     }
@@ -127,6 +129,13 @@ struct SavedSet:Codable {
             var row=SetRow(track:t.withBPM(entry.bpm),at:entry.at,cue:entry.cue,grid:entry.grid,length:entry.length)
             row.style=entry.style;row.reason=entry.reason;row.tempo=entry.tempo;row.shift=entry.shift
             row.locked=entry.locked;row.blendBars=entry.bars;row.span=entry.span
+            if let turn=entry.singerTurn {
+                guard splitMove(entry.style),entry.routineID==nil,turn.isFinite,
+                      abs(turn-StemPhrasing(entry.style).voiceTurn)<=2 else{
+                    throw BuildFailure("Invalid vocal switch • rebuild set")
+                }
+                row.singerTurn=turn
+            }
             if !final {
                 row.legacyMix=(entry.mixVersion ?? 0)<1 &&
                     (liveExchange(entry.style) || [16,19,25,PitchArrange.style].contains(entry.style))
@@ -366,6 +375,7 @@ extension Booth {
             if row.onDeck {
                 let beats=Double((row.blendBars ?? editBars(row.style))*4)
                 var curve=ExchangeCurve(kind:row.style,beats:beats)
+                if let turn=row.singerTurn {curve.phrasing.voiceTurn=turn}
                 if let routine=row.routine {curve.phrasing.routine=routine;curve.phrasing.voiceTurn=routine.voice}
                 curve.levelA=0.85;curve.levelB=0.85;curve.bassMatch=row.bassMatch
                 cueMix=PreviewMix(curve:curve,to:1-index%2,duration:beats*60/max(1,row.track.bpm*row.tempo))

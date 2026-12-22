@@ -329,15 +329,17 @@ struct EntryHints {
             let body=map.density(at:at,beats:8)
             options.append(.init(at:at,weight:0.25,rise:body-map.density(at:at-8*step,beats:8)))
         }
+        let phrasing=VocalPhrases(side,words)
         var best=0.0,result:Double?
         for item in options {
             let p=item.at,level=map.density(at:p,beats:8)
             guard level>0.50,map.density(at:p,beats:2)>0.34 else{continue}
-            let cuts=words.contains{$0.start<p-0.06 && $0.end>p+0.04}
+            let edge=phrasing.lyricEdge(p)
+            let cost=edge.cut ? 2.35:edge.joined ? 1.6:0
             let buildup=lead==0 ? 0:map.density(at:p-earliest,beats:lead)
             if lead>0 && buildup<0.23 {continue}
             let value=item.weight+0.9*item.rise+0.55*level+0.25*buildup
-                + bonus(p,step)-abs(p-side.position)*0.012-(cuts ? 1.8:0)
+                + bonus(p,step)-abs(p-side.position)*0.012-cost
             if value>best {best=value;result=p}
         }
         return result

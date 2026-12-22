@@ -22,7 +22,13 @@ extension SetRow {
               edit.start>=cue+2.7*tempo else {
             throw BuildFailure("Not enough room at this cue for "+moveNames[style])
         }
-        banks=nil;bassMatch=nil;edit.routine=routine
+        if style==PitchArrange.style {
+            guard let plan=PitchArrange.confirmed(edit,automatic:false,earliest:cue) else {
+                throw BuildFailure(PitchArrange.unavailable)
+            }
+            edit.pitchPlan=plan
+        }
+        banks=nil;bassMatch=nil;edit.routine=routine;edit.singerTurn=singerTurn
         if style==16 && BassPlan.supports(blendBars) {
             guard let plan=loopPlan(next,bars:edit.bars) else {throw BuildFailure("No matching bass groove")}
             bassMatch=plan.match;edit.bassMatch=plan.match
@@ -85,10 +91,14 @@ extension SetRow {
         let strong=b.density(at:hit)>0.45
         switch kind {
         case 36:
-            guard synced,compatible,strong,out != nil,
-                  PitchArrange.source(track.bassMap,from:max(0,start-4*beat),until:start+4*beat) != nil,
-                  (out?.voiced(start+3.84*beat,start+4.16*beat) ?? 1)<0.55 else{return false}
-            return PitchBar.read(next.track.bassMap,at:hit,beat:other) != nil
+            let part=LeadPhrase.Part.selected
+            guard synced,compatible,strong,let sheet=out?.lead,
+                  (out?.voiced(start+3.84*beat,start+4.16*beat) ?? 1)<0.55,
+                  let target=into?.lead else{return false}
+            let aCents=locked ? Double(shift)*100:1200*log2(tempo)
+            let bCents=next.locked ? Double(next.shift)*100:1200*log2(next.tempo)
+            let cues=PitchCues(sheet,at:start,beat:beat,part:part,aCents:aCents,bCents:bCents,earliest:cue)
+            return cues.match(target,at:hit,beat:other,bars:Int(size)/4,fixed:true,automatic:false) != nil
         case 16:
             return synced && loopPlan(next) != nil
         case 19:return MetricPivot(1/ratio) != nil
@@ -144,7 +154,7 @@ extension Booth {
             let result=Result {()throws->([SetRow],SavedSet?) in
                 var updated=rows,row=rows[index]
                 let next=rows[index+1]
-                row.routine=nil;row.style=kind;row.blendBars=kind==16 ? BassPlan.bars:row.revisionBars(kind,to:next)
+                row.routine=nil;row.singerTurn=nil;row.style=kind;row.blendBars=kind==16 ? BassPlan.bars:row.revisionBars(kind,to:next)
                 row.reason="Your mix • \(row.blendBars ?? 0) bars • in "+timeString(next.cue)
                 try autoreleasepool {try row.rebuildClip(next)}
                 guard row.clipFits(next) else{throw BuildFailure("Timing changed • original kept")}
@@ -189,7 +199,7 @@ struct RequestEdit {
 
     private func transition(_ left:SetRow,_ right:SetRow,avoid:Int)->(row:SetRow,score:Double)? {
         var a=left
-        a.style = -1;a.clip=nil;a.inspection=nil;a.routine=nil;a.bassMatch=nil;a.banks=nil
+        a.style = -1;a.clip=nil;a.inspection=nil;a.routine=nil;a.singerTurn=nil;a.bassMatch=nil;a.banks=nil
         let out=a.cue+a.sourceSpan,hit=right.cue
         let ratio=a.track.bpm*a.tempo/max(1,right.track.bpm*right.tempo)
         let sourceBeat=60/max(1,a.track.bpm),destBeat=60/max(1,right.track.bpm)

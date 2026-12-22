@@ -424,7 +424,8 @@ extension Booth {
     }
     func genreTagMenu(_ t:Track)->NSMenu {
         let menu=NSMenu()
-        let all=Set(RecordFilter.options(availableTracks).compactMap{$0.genre}).union(t.crates)
+        let all=Set(RecordFilter.options(availableTracks).compactMap{$0.genre})
+            .union(RecordFilter.featured).union(t.crates)
         for genre in all.sorted(){
             let item=menu.addItem(withTitle:genre,action:#selector(tagTrack(_:)),keyEquivalent:"")
             item.tag=t.index;item.target=self;item.representedObject=genre

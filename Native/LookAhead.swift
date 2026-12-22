@@ -17,30 +17,7 @@ struct PickCue:Equatable {
         b.loopStart==nil && !b.running && !b.manualCue && abs(b.position-b.cue)<0.02 &&
         (album==nil || album?.plan(a,b) != nil)
     }
-    static func opportunities(_ source:ScoredSide,_ words:[Word])->[Double] {
-        let unit=source.beat,speed=source.speed,now=source.position
-        let limit=min(source.length-12*unit,now+speed*60)
-        guard source.known,unit>0,now+7*speed<limit else{return []}
-        let guide=VocalPhrases(source,words)
-        var cues=[Double]()
-        // Hold suggestions through several complete phrases. Different
-        // windows make the list turn over one group at a time.
-        for distance in [16.0,23,30,37,44,51] {
-            let base=now+distance*speed
-            let lo=max(now+7*speed,base-3.5*speed),hi=min(limit,base+3.5*speed)
-            guard lo<hi else{continue}
-            let goal=guide.release(proposed:base,starts:lo...hi,after:0,playingFrom:now,near:base)
-            let times=source.map?.boundaries(from:lo,through:hi) ?? []
-            let t=times.max{ x,y in x.weight-0.55*abs(x.at-goal)<y.weight-0.55*abs(y.at-goal)}?.at
-            let bar=4*unit
-            let point=t ?? (source.grid+((goal-source.grid)/bar).rounded()*bar)
-            // Planning begins one beat before the phrase, leaving scheduling
-            // margin without touching a speaker at this position.
-            let cue=point-max(unit,0.85*speed)
-            if cue>now+5*speed && cue<limit && (source.map?.density(at:point) ?? 1)>0.20 {cues.append(cue)}
-        }
-        return cues
-    }
+
 }
 
 extension Booth {

@@ -362,6 +362,14 @@ private func pitchPreview(_ original: PadState) throws -> Panel {
     precondition(idle.parts.filter { $0.action == "mode" && $0.value == 5 }.map(\.deck) == [0])
     precondition(idle.parts.contains { $0.action == "pitchCapture" && $0.enabled })
     precondition(idle.parts.filter { $0.kind == .pad && $0.enabled }.map(\.deck) == Array(repeating:1,count:8))
+    for (part,other) in [("riff",1.0),("bass",0.0)] {
+        state.decks[0].pitchPart=part
+        let buttons=Panel(state).parts.filter { $0.deck==0 && $0.action=="pitchPart" }
+        precondition(buttons.count==1 && buttons[0].enabled && buttons[0].value==other)
+    }
+    state.decks[0].pitchPrinted=true
+    precondition(!Panel(state).parts.contains { $0.deck==0 && $0.action.hasPrefix("pitch") && $0.enabled })
+    state.decks[0].pitchPrinted=nil
     state.decks[0].pitchBusy = true
     state.decks[0].pitchReady = true
     let waiting = Panel(state)
@@ -379,6 +387,7 @@ private func pitchPreview(_ original: PadState) throws -> Panel {
         state.decks[i].pitchBeats = i == 0 ? 0.5:2
         let key = state.decks[1-i].key
         state.decks[i].pitchKey = key
+        state.decks[i].pitchPart = "riff"
         state.decks[i].pitchHint = [0,2,4,2,7]
         state.decks[i].pitchNext = i == 0 ? 2 : 7
         state.decks[i].pitchNames = i == 0 ? ["C♯","D♯","E♯","F♯","G♯","A♯","B♯","C♯"] :
@@ -391,7 +400,7 @@ private func pitchPreview(_ original: PadState) throws -> Panel {
     for i in 0...1 {
         let keys = panel.parts.filter { $0.deck == i }
         let notes = keys.filter { $0.kind == .pad }
-        precondition(keys.filter { $0.action.hasPrefix("pitch") && $0.enabled }.count == 4)
+        precondition(keys.filter { $0.action.hasPrefix("pitch") && $0.enabled }.count == 5)
         precondition(notes.map(\.value) == (0...7).map { Double($0) } && notes.allSatisfy(\.enabled))
         precondition(notes.map(\.label) == state.decks[i].pitchNames)
         precondition(notes.map(\.lit) == state.decks[i].pads)

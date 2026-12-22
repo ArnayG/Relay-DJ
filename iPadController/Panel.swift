@@ -281,7 +281,13 @@ struct Panel {
                 if d.hasPitchPlay { modes.append("PITCH") }
                 let step = 420.0 / Double(modes.count)
                 for (j,n) in modes.enumerated() {
-                    add(.key,i,x+12+Double(j)*step,558,step-4,48,"mode",n,Double(j),d.mode==j)
+                    if j == 5, d.pitchSelected, let voice=d.pitchPart, ["riff","bass"].contains(voice) {
+                        add(.key,i,x+12+Double(j)*step,558,step-4,48,"pitchPart",
+                            voice.uppercased()+" ›",voice=="riff" ? 1:0,true,
+                            enabled:d.pitchBusy != true && d.pitchPrinted != true)
+                    } else {
+                        add(.key,i,x+12+Double(j)*step,558,step-4,48,"mode",n,Double(j),d.mode==j)
+                    }
                 }
                 add(.transport,i,x+10,615,80,80,"cue","CUE")
                 add(.transport,i,x+10,701,80,80,"play","▶ Ⅱ",0,d.playing)
@@ -437,17 +443,18 @@ struct Panel {
     private mutating func performancePads(_ i:Int,_ x:Double,_ d:PadDeck) {
         let pitch = d.pitchSelected
         let busy = d.pitchBusy == true
-        let ready = d.pitchReady == true && !busy
+        let printed = d.pitchPrinted == true
+        let ready = d.pitchReady == true && !busy && !printed
         let names: [String]
         if pitch {
             let beats = [0.5,1,2,4]
             let index = beats.firstIndex(of:d.pitchBeats ?? 1) ?? 1
             let label = ["½ BEAT","1 BEAT","2 BEATS","4 BEATS"][index]
             let next = beats[(index+1) % beats.count]
-            add(.key,i,x+96,615,59,45,"pitchCapture",busy ? "WAIT" : "CAPTURE",enabled:!busy)
-            add(.key,i,x+159,615,59,45,"pitchBeats",label,next,enabled:!busy)
-            add(.key,i,x+222,615,59,45,"pitchDemo","DEMO",enabled:ready)
-            add(.key,i,x+285,615,59,45,"pitchStop","STOP",enabled:ready || busy)
+            add(.key,i,x+96,615,59,45,"pitchCapture",printed ? "AUTO":busy ? "WAIT" : "CAPTURE",enabled:!busy && !printed)
+            add(.key,i,x+159,615,59,45,"pitchBeats",label,next,enabled:!busy && !printed)
+            add(.key,i,x+222,615,59,45,"pitchDemo","DEMO",enabled:ready && !d.pitchPattern.isEmpty)
+            add(.key,i,x+285,615,59,45,"pitchStop","STOP",enabled:!printed && (ready || busy))
             names = d.pitchNames ?? []
         } else {
             let options = [

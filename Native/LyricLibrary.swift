@@ -18,13 +18,13 @@ struct LyricFile {
 
 // The worker receives value snapshots only. It never consults a deck, a view
 // or a player while checking timestamps, reading JSON or rebuilding indexes.
-private struct LyricScan {
+struct LyricScan {
     let tracks:[Track],lengths:[Int:Double],offsets:[String:Double]
     let stamps:[Int:String],transcripts:[Int:[Word]],root:URL,preferences:[String:String]
 
     struct Update {
         let index:Int,stamp:String,stem:VocalStem?,source:String
-        let display:[Word],captions:[Caption],words:[Word],indexByToken:[String:[Word]]
+        let display:[Word],timeline:WordTimeline,captions:[Caption],words:[Word],indexByToken:[String:[Word]]
         let romanWords:[Word]?,romanLines:[Caption]?
         let passages:[Caption]?,romanPassages:[Caption]?
         let acoustic:Bool
@@ -64,7 +64,8 @@ private struct LyricScan {
             let proof=LyricFile(section)
             let corrections=root.appendingPathComponent("roman-phrases/"+hash+".json")
             let notesFile=LyricFile(corrections)
-            let revision=stamp+",\(proof.date),\(proof.size),\(notesFile.date),\(notesFile.size)"
+            let lead=LyricFile(LeadCache.location(file,root))
+            let revision=stamp+",\(lead.date),\(lead.size)"+",\(proof.date),\(proof.size),\(notesFile.date),\(notesFile.size)"
             guard stamps[t.index] != revision else{continue}
 
             file.removeAllCachedResourceValues()
@@ -161,7 +162,7 @@ private struct LyricScan {
                     romanPassages=rows.map{Caption(words:roman.display($0.words,using:notes))}
                 }
             }
-            batch.changes.append(Update(index:t.index,stamp:revision,stem:stem,source:source,display:display,
+            batch.changes.append(Update(index:t.index,stamp:revision,stem:stem,source:source,display:display,timeline:WordTimeline(display),
                                         captions:captions,words:words,indexByToken:Dictionary(grouping:words,by:\.token),
                                         romanWords:changed ? reading:nil,romanLines:romanLines,passages:passages,
                                         romanPassages:romanPassages,acoustic:usedAcoustics))
@@ -195,6 +196,7 @@ extension Booth {
             romanCaptions[i]=row.romanLines
             romanWords[i]=row.romanWords
             transcripts[i]=row.display.isEmpty ? nil:row.display
+            wordTimelines[i]=row.display.isEmpty ? nil:row.timeline
             lyricSources[i]=row.display.isEmpty ? nil:row.source
             if row.acoustic && !row.display.isEmpty {sungTracks.insert(i)}else{sungTracks.remove(i)}
             lyrics[i]=row.words.isEmpty ? nil:row.words

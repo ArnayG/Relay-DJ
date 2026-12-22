@@ -140,6 +140,25 @@ struct BassMap {
                 jump=max(jump,abs(left[i]-prior));prior=left[i]
             }
         }
+        // Right on sample 137 in an arbitrary device callback, then 512
+        // contiguous frames. A late callback must catch up by sample count.
+        for offset in [137,-83,849] {
+            let timed=PitchVoice()
+            let host=mach_absolute_time()+AVAudioTime.hostTime(forSeconds:0.50)
+            let distance=AVAudioTime.hostTime(forSeconds:Double(abs(offset))/rate)
+            timed.install(bank,at:offset<0 ? host-distance:host+distance)
+            var progress=0
+            for frames in [512,512,249] {
+                var l=[Float](repeating:.nan,count:frames),r=l
+                _=timed.fill(&l,&r,frames,host:host+AVAudioTime.hostTime(forSeconds:Double(progress)/rate))
+                for j in 0..<frames {
+                    let t=progress+j-offset
+                    precondition(l[j]==(t<0 ? 0:bank.table[0].data[t].x))
+                    precondition(r[j]==(t<0 ? 0:bank.table[0].data[t].y))
+                }
+                progress+=frames
+            }
+        }
         voice.install(bank)
         voice.play(0);render(1331)
         for i in 0..<72 {

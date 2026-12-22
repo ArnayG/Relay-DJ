@@ -7,7 +7,7 @@ extension Track {
         if let classifications {return classifications}
         guard let file else{return []}
         if file.deletingLastPathComponent().lastPathComponent=="Party" {
-            return partyTags[file.lastPathComponent] ?? ["Dance","Electronic"]
+            if let tags=partyTags[file.lastPathComponent],!tags.isEmpty {return tags}
         }
         return crateTags[file.lastPathComponent] ?? ["Other"]
     }
@@ -20,6 +20,7 @@ struct SetRow {
     var span=0.0
     var bassMatch:BassMatch?,banks:LoopSignal?
     var routine:PairRoutine?
+    var singerTurn:Double?
     var inspection:MixInspection?
     var legacyMix=false
     var transitionTitle:String {routine?.title ?? (moveNames.indices.contains(style) ? moveNames[style]:"Fade out")}
@@ -126,6 +127,7 @@ struct SetBuilder {
             let reviewed=try audition(candidates,cancelled:cancelled)
             let choice=reviewed.plan,edit=choice.edit
             row.span=(edit.start+edit.beats*side.beat-cue)/speed
+            row.singerTurn=edit.singerTurn
             row.routine=edit.routine;row.style=edit.kind;row.blendBars=edit.bars;row.reason=choice.reason
             if match.synced {
                 row.reason+=String(format:" • %.1f BPM",b.track.bpm*nextSpeed)
@@ -248,6 +250,10 @@ private extension SetBuilder {
             e=e.phrased(outgoing,incoming,manual:landing != nil && kind != 3,
                         window:window,saved:marks.saved,limit:limit)
             guard e.hit<=limit+0.001,e.start>=side.position+2.8*side.speed else{return}
+            if kind==PitchArrange.style {
+                guard let plan=PitchArrange.confirmed(e,automatic:true,earliest:side.position) else{return}
+                e.pitchPlan=plan
+            }
             var merit=score
             if kind != 9 {
                 let old=outgoing.seam(e.voiceRelease),new=incoming.seam(e.voiceEntry)
@@ -269,8 +275,10 @@ private extension SetBuilder {
         }
         if harmonic,!history.suffix(4).contains(where:{$0.style==PitchArrange.style}),
            PitchArrange.ready(side,exit:handoff),
-           let riff=PitchArrange.choose(next,preferred:hit,hints:marks,words:right,limit:limit) {
-            offer(PitchArrange.style,5.26+riff.bar.quality,"Play the \(riff.bar.count)-note bass hook",into:riff.hit)
+           let riff=PitchArrange.choose(next,cues:PitchArrange.source(side,start:handoff-16*side.beat,
+                part:next.pitchPart,from:side.cents,to:next.cents,earliest:side.position),
+                preferred:hit,hints:marks,words:right,limit:limit) {
+            offer(PitchArrange.style,5.26+riff.bar.quality,"Play "+riff.bar.description,into:riff.hit)
         }
         // Keep wordplay exceptional, phrase-safe and musically compatible.
         if !history.suffix(7).contains(where:{$0.style==9}),

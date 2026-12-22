@@ -132,7 +132,7 @@ struct Shortlist {
         for (i,slot) in original.enumerated() {
             guard let list=choices[slot.id],let first=list.first,slot.matches(list),
                   !blocked.contains(slot.song) else{missing.append(i);continue}
-            let pick=slot.cue.flatMap{cue in list.first{$0.cue==cue}} ?? (first.routine != nil ? first:list.first{$0.style==slot.style && $0.score>=first.score-1.45} ?? first)
+            let pick=slot.cue.flatMap{cue in list.first{$0.cue==cue}} ?? (first.arrangementTitle != nil ? first:list.first{$0.style==slot.style && $0.score>=first.score-1.45} ?? first)
             selected.append(pick);slots[i]=pick;blocked.insert(slot.song)
         }
         var previous=[String:Int](),artists=[String:Int]()
@@ -173,18 +173,22 @@ struct Shortlist {
                     if slot<4 {score-=2}
                     else if selected.filter({$0.track.discovery}).count<(slot<9 ? 1:2) && recent==nil {score+=2.50}
                 }
+                let crowded=(moves[top.style]?.count ?? 0)>=2
+                let allowance=crowded ? 1.64:1.22
                 for p in list {
-                    if p.score<top.score-1.22 {break}
-                    if top.routine != nil && p.routine==nil {continue}
+                    if p.score<top.score-allowance {break}
+                    if top.arrangementTitle != nil && p.arrangementTitle==nil {continue}
+                    // Do not promote a hard cut just to vary the buttons.
+                    if p.style==2 && top.style != 2 && p.score<top.score-0.55 {continue}
                     // Limit a third or fourth repeat even when the first
                     // candidate in every pool happens to be a vocal ride.
                     // Distinct authored routines can share a mixer curve.
-                    let times=p.routine==nil ? (moves[p.style]?.count ?? 0):0
+                    let times=p.arrangementTitle==nil ? (moves[p.style]?.count ?? 0):0
                     let crowding=times==0 ? 0.0:min(7.5,1.54+Double(times-1)*1.65)
                     let adjacent=selected.last?.style==p.style && times>0 ? 0.7:0.0
                     let repeatCost=crowding+adjacent+(banks.contains(MoveBank.index(p.style)) ? 0.25:0)
                     let value=score+(p.score-top.score)-repeatCost
-                    let named=p.routine != nil,leadingNamed=best?.routine != nil
+                    let named=p.arrangementTitle != nil,leadingNamed=best?.arrangementTitle != nil
                     let ahead=value>high || (value==high && t.index<(best?.track.index ?? Int.max))
                     if (named && !leadingNamed) || (named==leadingNamed && ahead) {
                         best=p;high=value

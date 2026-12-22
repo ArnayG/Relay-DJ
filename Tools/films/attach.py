@@ -162,7 +162,7 @@ def install(cache,item,cut,check,info):
         raise
 
 
-def attach(item,src,inspect=False):
+def attach(item,src,inspect=False,gestures=False):
     print('Preparing video',flush=True)
     with tempfile.TemporaryDirectory(dir=root) as folder:
         staged=Path(folder)/'video.mp4'
@@ -188,6 +188,17 @@ def attach(item,src,inspect=False):
         # Keep source files immutable. Only move a normalized private copy.
         if staged!=dest:os.link(staged,dest)
         install(root,item,cut,check,info)
+        # Gesture drawing is optional. Publish the verified film first,
+        # then reuse the shared offline worker and its playback lock.
+        if gestures and (root/'gesture-probe').is_file() and item.get('sourceKind')!='Lyric video':
+            print('Measuring hand movements',flush=True)
+            try:
+                job=subprocess.run([sys.executable,'-B',str(home/'Tools/films/gestures.py'),video],
+                                   cwd=home,capture_output=True)
+                if job.returncode:
+                    print('Film ready, hand drawing pending',flush=True)
+            except OSError:
+                print('Film ready, gesture worker unavailable',flush=True)
         print('Film ready',flush=True)
 
 
@@ -197,6 +208,7 @@ def main():
     parser.add_argument('--key',required=True)
     parser.add_argument('--record',help='Current private track metadata from the Mac app')
     parser.add_argument('--inspect',action='store_true',help='Only compare soundtracks')
+    parser.add_argument('--gestures',action='store_true',help='Also run the optional local body-motion analysis')
     parser.add_argument('--app',type=Path,help='Render one new rehearsal in the signed local Mac app')
     args=parser.parse_args()
     os.umask(0o077)
@@ -208,7 +220,7 @@ def main():
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:raise Rejected('Another video is being prepared')
         item=recording(root,args.key,json.loads(args.record) if args.record else None)
-        attach(item,args.source.resolve(strict=True),args.inspect)
+        attach(item,args.source.resolve(strict=True),args.inspect,args.gestures)
         if args.inspect:return
         if args.app:
             pause_for_playback()

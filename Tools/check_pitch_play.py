@@ -83,6 +83,18 @@ def inspect(score, anchor=None):
         roots = {n-offset for n, offset in zip(numbers, offsets)}
         if len(roots) == 1 and (anchor is None or anchor in roots):
             actual.append(name)
+    declared = score.get("page")
+    cue_time = score.get("cue")
+    reference = None
+    if declared is not None or cue_time is not None:
+        if (not isinstance(declared, str) or declared.capitalize() not in PAGES
+                or type(cue_time) not in (float, int) or not math.isfinite(cue_time) or cue_time < 0):
+            raise ValueError("Expected a physical pad page and the original cue time")
+        page = declared.capitalize()
+        reference = PAGES[page].index(0)
+        anchor = numbers[reference] if anchor is None else anchor
+        if page not in actual or overlaps or score.get("call") is not None:
+            raise ValueError("Saved page, cue pitch or note timing disagrees with the single-cue routine")
     call = score.get("call")
     if call is not None and (type(call) not in (float, int) or not math.isfinite(call)):
         raise ValueError("Invalid call time")
@@ -90,6 +102,7 @@ def inspect(score, anchor=None):
         "sourceType": score.get("sample"), "target": score.get("lead"), "attacks": len(pitches),
         "distinct": len(set(pitches)), "spanSemitones": max(pitches)-min(pitches),
         "currentBankMatches": actual, "possibleRemap": layout(pitches, anchor),
+        "cueSeconds": cue_time, "originalPad": reference+1 if reference is not None else None,
         "overlaps": overlaps, "earlyCall": call is not None and call < taps[0]["at"],
     }
 
@@ -123,6 +136,16 @@ def check():
     assert inspect(score, 61)["currentBankMatches"] == []
     assert inspect(score)["possibleRemap"]["hypotheticalCue"]
     assert inspect(score)["overlaps"] == 0
+    measured = dict(score, page="middle", cue=1.5)
+    result = inspect(measured)
+    assert result["cueSeconds"] == 1.5 and result["originalPad"] == 5
+    assert result["possibleRemap"]["hypotheticalCue"] is False
+    for bad in [dict(measured, page="down"), dict(measured, cue=-1), dict(measured, call=1)]:
+        try:
+            inspect(bad)
+        except ValueError:
+            continue
+        raise AssertionError("Bad single-cue data accepted")
     taps[1]["gate"] = .6
     assert inspect(score)["overlaps"] == 1
     assert list(entries({"entries": [{}, {"pitchPerformance": score}]})) == [(2, score)]

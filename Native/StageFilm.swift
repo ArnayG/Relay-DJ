@@ -25,13 +25,14 @@ enum StageFilm {
     }
     struct Splice:Equatable {
         let scene:Int
-        let transport,levels,control:SIMD4<Float>
+        let transport,levels,control,pad,bandMix:SIMD4<Float>
         let look:Look
         init(_ layer:VJFrame,scene:Int,beat:Double,hit:Double,shot:VJShot,look:Look) {
             self.scene=scene;self.look=look
             transport = .init(Float(layer.t),Float(beat),Float(hit),Float(layer.cross))
             levels = .init(Float(layer.low),Float(layer.mid),Float(layer.high),Float(layer.pulse))
             control = .init(Float(shot.position),Float(shot.kind),Float(shot.seed),Float(shot.beats))
+            pad=shot.pad;bandMix=shot.bandMix
         }
     }
     // Scene numbers 29–31, 40–41 and 43 are hosted by the WebGPU projector.
@@ -241,8 +242,13 @@ private final class FilmCamera {
     private lazy var holiPen=HoliPen(device)
     private lazy var tunakFilm=DakitiFootage(device,tunak:true)
     private lazy var tunakFocus=FocusSheet(LibraryFilm.root.appendingPathComponent("camera/tunak.bin"),count:6409)
+    private lazy var brush=GestureInk(device)
+    private lazy var tide=GestureSheet("dakiti",source:DakitiFootage.source)
+    private lazy var petals=GestureSheet("holi",source:DakitiFootage.holiURL)
+    private lazy var silk=GestureSheet("tunak",source:DakitiFootage.tunakURL)
     private struct Cut {
         let film:LibraryFilm,reader:DakitiFootage,sheet:FocusSheet
+        let gesture:GestureSheet?
     }
     // Keep just the two visible cuts. A changed catalog never hands frames
     // from the previous edition of the same recording to a replacement.
@@ -259,7 +265,8 @@ private final class FilmCamera {
         if cuts.count>=2 {cuts.removeFirst()}
         guard let reader=DakitiFootage(device,library:item),
               let sheet=FocusSheet(item.cameraURL,count:item.frameCount) else{return nil}
-        let next=Cut(film:item,reader:reader,sheet:sheet)
+        let gesture=item.printedWords ? nil:GestureSheet(item.videoID,source:item.url)
+        let next=Cut(film:item,reader:reader,sheet:sheet,gesture:gesture)
         cuts.append(next)
         return next
     }
@@ -431,6 +438,19 @@ private final class FilmCamera {
             let group=MTLSize(width:16,height:8,depth:1)
             encoder.dispatchThreads(MTLSize(width:width,height:height,depth:1),threadsPerThreadgroup:group)
         }
+        func addBrush(){
+            var plate:(MTLTexture,SIMD4<Float>)?
+            if look.lens.y<=0,let t=reader?.decodedTime {
+                let sheet=library ? reel?.gesture:frame.scene == -7 ? petals:frame.scene == -6 ? silk:tide
+                if let sheet {
+                    plate=brush?.draw(sheet,at:t,scene:frame.scene,
+                                      beat:Double(frame.transport.y),treble:Double(frame.levels.z))
+                }
+            }
+            var subject=plate?.1 ?? .zero
+            encoder.setTexture(plate?.0 ?? noise,index:7)
+            encoder.setBytes(&subject,length:MemoryLayout<SIMD4<Float>>.stride,index:4)
+        }
         if paired || library,let history,let shader=world[kernelID] {
             let old=paired && look.air.x<0.69 ? recording?.frames(at:Double(look.air.y))?.first:nil
             encoder.setTexture(noise,index:0)
@@ -455,6 +475,7 @@ private final class FilmCamera {
             encoder.setTexture(ink ?? noise,index:4)
             var flags=SIMD2<Float>(ink==nil ? 0:1,old==nil ? 0:1)
             encoder.setBytes(&flags,length:MemoryLayout<SIMD2<Float>>.size,index:1)
+            addBrush()
             launch(shader,w,h)
         } else if fromFile,let history,let exposure,let harbor,let night=world[33] {
             encoder.setTexture(noise,index:0)
@@ -474,6 +495,7 @@ private final class FilmCamera {
             encoder.setTexture(strokes ?? noise,index:6)
             var ink:Float=strokes == nil ? 0:1
             encoder.setBytes(&ink,length:MemoryLayout<Float>.size,index:1)
+            addBrush()
             launch(exposure,w,h)
         } else if let kernel=world[frame.scene] {
             encoder.setTexture(noise,index:0)
@@ -507,7 +529,7 @@ private final class FilmCamera {
                   let mix=commands.makeComputeCommandEncoder() else{return nil}
             let settings=[splice.control,frame.levels,splice.levels,
                 SIMD4<Float>(frame.look.lettering==nil ? 0:1,splice.look.lettering==nil ? 0:1,
-                            frame.transport.y,splice.transport.y)]
+                            frame.transport.y,splice.transport.y),splice.pad,splice.bandMix]
             settings.withUnsafeBytes {mix.setBytes($0.baseAddress!,length:$0.count,index:0)}
             mix.setTexture(plateA,index:0);mix.setTexture(plateB,index:1)
             mix.setTexture(light,index:2);mix.setTexture(noise,index:3)

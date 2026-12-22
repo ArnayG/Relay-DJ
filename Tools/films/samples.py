@@ -14,7 +14,7 @@ import sys
 import uuid
 
 from search import directory as root, home, queue, save, pause_for_playback
-from report import AUTHORED, intact, read, escape
+from report import AUTHORED, intact, read, escape, movement
 from levels import soundtrack, scan, needs_trim, identify
 from sequence import screen
 from shot_data import current as shots_current
@@ -69,7 +69,7 @@ def phrase_score(start,length,windows):
     return min(1.,sung/(.65*length))
 
 
-def score_window(cut, marks, raw, duration, length, beat, avoid=(), windows=()):
+def score_window(cut, marks, raw, duration, length, beat, avoid=(), windows=(), gestures=()):
     """Prefer a well-lit motion phrase where picture and singer share a clock."""
     ts=raw[16::20]
     spans=screen(cut)
@@ -94,13 +94,18 @@ def score_window(cut, marks, raw, duration, length, beat, avoid=(), windows=()):
         value=(matched*3.0+action*.63+focus*.40+light*.48)/(length*4)
         breaks=sum(max(0,min(stop,start+length)-max(begin,start)) for begin,stop,_ in cut.get('interludes',[]))
         lyrics=.63*phrase_score(start,length,windows) if matched==4*length else 0.
-        return value+.35*motion-.04*max(0,len(shots)-11)-.085*max(0,longest-5)-.09*breaks+lyrics
+        hand=sum(max(0,min(b,start+length-.32)-max(a,start+.24)) for a,b in gestures)
+        art=.94*min(1,hand/1.65) if matched==4*length else 0.
+        return value+.35*motion-.04*max(0,len(shots)-11)-.085*max(0,longest-5)-.09*breaks+lyrics+art
     scored=[]
     # Cover the whole recording when an analysis only has one or two
     # interesting arrival marks, keeping fallback windows on phrase boundaries.
     grid = max(2.,8*beat)
     base=marks[0]['at'] if marks else 0.
     options=list(marks or [])+[{'at':base+grid*j} for j in range(int((8-base)/grid),int((duration-length-base)/grid)+1)]
+    for begin,end in gestures:
+        at=(begin+end-length)*.5+4*beat
+        options.append({'at':base+round((at-base)/(4*beat))*(4*beat)})
     for mark in options:
         start=mark['at']-4*beat
         if not (8<start<duration-length-6):continue
@@ -135,11 +140,13 @@ def authored_signature(row,length):
     return [version,folder,size,file.stat().st_mtime_ns,AUTHORED_STARTS[folder][0],length]
 
 
-def clip(row,cut,length,avoid=()):
+def clip(row,cut,length,avoid=(),gestures=()):
     if row['custom'] and row['record'] in AUTHORED:
         signature=authored_signature(row,length)
         if not signature:return
         at=authored_start(signature[1],row['duration'],length,avoid)
+        if gestures and not avoid:
+            at={'balam':81.25,'tunak':57.0,'dakiti-cut':13.0}[signature[1]]
     elif cut and intact(row,cut):
         cam=root/'camera'/(cut['videoID']+'.bin')
         a=array.array('f')
@@ -147,7 +154,7 @@ def clip(row,cut,length,avoid=()):
         if sys.byteorder=='big':a.byteswap()
         data=home/'.build/analysis-v1'/(row['sha']+'.plist')
         phrases=plistlib.loads(data.read_bytes())['phrases'] if data.is_file() else {}
-        at=score_window(cut,phrases.get('marks'),a,row['duration'],length,phrases.get('beat',.5),avoid,word_ranges(row))
+        at=score_window(cut,phrases.get('marks'),a,row['duration'],length,phrases.get('beat',.5),avoid,word_ranges(row),gestures)
         signature=[version,cut['videoID'],cut['videoTime'],cut['audioTime'],cam.stat().st_mtime,length]
     else:return
     return dict(fileKey=row['sha'],start=at,frames=length*24,signature=signature,avoid=list(avoid))
@@ -339,6 +346,10 @@ def main():
             print(r['id'],'no local recording for preview',flush=True)
             continue
         stamp=[preview_version,clocks[r['sha']]] if clocks else ['legacy',build]
+        gestures=[]
+        if build>=39 and (r['custom'] or r['sha'] in cuts):
+            gestures,signature=movement(r,cuts.get(r['sha']))
+            stamp+=['brush-1',signature]
         if (current and current.get('previewStamp')==stamp and not args.refresh
                 and not args.alternate and (previews/filename(r,current)).is_file()):
             previous=current.get('signature',[])
@@ -353,7 +364,7 @@ def main():
                 continue
         avoid=list(current.get('avoid',[])) if current else []
         if args.alternate and current:avoid.append(current['start'])
-        job=clip(r,cuts.get(r['sha']),args.seconds,avoid)
+        job=clip(r,cuts.get(r['sha']),args.seconds,avoid,gestures)
         if not job and args.with_wall and not r['custom'] and not cuts.get(r['sha']):
             job=lights(r,args.seconds,avoid,wall_revision)
         if job:

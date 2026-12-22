@@ -5,6 +5,7 @@ import Foundation
 struct Wordplay {
     struct Cue {
         let start:Double,end:Double,before:Double,after:Double,confidence:Double,hook:Bool
+        let opens:Bool,closes:Bool
     }
     static func balanced(_ a:PhraseMap,_ b:PhraseMap,_ link:Connection,beat:Double)->Bool {
         let out=a.density(at:link.outTime-4*beat,beats:4)
@@ -26,7 +27,10 @@ struct Wordplay {
                 let after=i+1==line.count ? 2:line[i+1].start-w.end
                 let hook=(i>0 && tokens[i-1]==key && before<0.55) ||
                          (i+1<line.count && tokens[i+1]==key && after<0.55)
-                table[key,default:[]].append(Cue(start:w.start,end:w.end,before:before,after:after,confidence:w.confidence,hook:hook))
+                let opens=i==0 || (w.line==nil ? before>=0.24:line[i-1].line != w.line)
+                let closes=i+1==line.count || (w.line==nil ? after>=0.24:line[i+1].line != w.line)
+                table[key,default:[]].append(Cue(start:w.start,end:w.end,before:before,after:after,
+                    confidence:w.confidence,hook:hook,opens:opens,closes:closes))
             }
             for key in table.keys {unique[key,default:0]+=1}
             bank[id]=table
@@ -42,8 +46,8 @@ struct Wordplay {
         let stepA=60/a.bpm,stepB=60/b.bpm
         for (key,calls) in left {
             guard let replies=right[key] else{continue}
-            for call in calls where call.after>=0.09 && call.end>=after && call.end<before {
-                for reply in replies where reply.before>=0.11 && reply.start>1 && reply.start<=limit {
+            for call in calls where (call.closes || call.hook) && call.after>=0.09 && call.end>=after && call.end<before {
+                for reply in replies where (reply.opens || reply.hook) && reply.before>=0.11 && reply.start>1 && reply.start<=limit {
                     // Preserve consonants on each side. Spend the available
                     // breathing room on phase alignment instead of trimming a word.
                     let phase=(call.end-gridA)/stepA-(reply.start-gridB)/stepB

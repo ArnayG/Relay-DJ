@@ -116,8 +116,9 @@ extension VJFrame {
         let entrance=reduced ? 0:pow(1-clamp(age/0.46),3)
         let exit=reduced ? 0:pow(clamp((-remaining-0.05)/0.37),2)
         let elapsed=clamp(age/max(0.15,line.end-line.start))
-        let pulseNow=reduced ? 0:exp(-6*(beat-floor(beat)))*low
-        let zoom=reduced ? 1:1+0.013*elapsed+0.009*pulseNow
+        // The pen and foreground word already register the attack. Keep
+        // the whole block still so eyes do not have to refocus each beat.
+        let zoom=reduced ? 1:1+0.008*elapsed
         var anchor=0.0
         switch mode {
         case 0:anchor = -height*0.17
